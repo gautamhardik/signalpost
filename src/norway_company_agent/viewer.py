@@ -516,7 +516,11 @@ if (!DATA || !DATA.companies) {
 }
 if (!DATA || !DATA.companies) DATA = { companies: [] };
 const companies = DATA.companies;
-const FILTERS = [["all","All"],["website","Website"],["social","Social"],["news","News"],["jobs","Hiring"],["ambiguous","Ambiguous"],["none","Abstained"],["failed","Failed"]];
+// Companies with the most verified public information first; ties keep input order.
+const richness = c => (c.website_state === "available" ? 4 : 0) + ["social", "news", "jobs"].filter(k => (c.flags || []).includes(k)).length * 2 + (c.facts || []).length / 100;
+companies.forEach((c, i) => { c._order = i; });
+companies.sort((a, b) => richness(b) - richness(a) || a._order - b._order);
+const FILTERS = [["all","All"],["website","Website"],["social","Social"],["news","News"],["jobs","Hiring"],["ambiguous","Uncertain match"],["none","No web presence"],["failed","Lookup errors"]];
 const KIND = {registry:["REGISTRY","b-blue"],people:["PEOPLE","b-violet"],financials:["FINANCIALS","b-brand"],locations:["LOCATION","b-muted"],website:["WEBSITE","b-blue"],social:["SOCIAL","b-violet"],news:["NEWS","b-emerald"],jobs:["HIRING","b-amber"],change:["CHANGE","b-brand"]};
 const STATE = {available:["✓","available"],not_available:["—","not available"],not_applicable:["n/a","not applicable"],ambiguous:["?","ambiguous"],blocked:["⊘","blocked"],failed:["✕","failed"]};
 const FORMS = {AS:"private limited company (AS)",ASA:"public limited company (ASA)",ENK:"sole proprietorship (ENK)",ANS:"general partnership (ANS)",DA:"partnership with shared liability (DA)",SA:"cooperative (SA)",STI:"foundation (STI)",NUF:"Norwegian branch of a foreign company (NUF)",BRL:"housing cooperative (BRL)",ESEK:"condominium (ESEK)",FLI:"association (FLI)",IKS:"inter-municipal company (IKS)",HF:"health trust (HF)",KF:"municipal enterprise (KF)",SF:"state enterprise (SF)"};
@@ -793,6 +797,10 @@ $("#cmpGo").addEventListener("click", renderCompare);
 $("#csv").addEventListener("click", exportCsv);
 $("#json").addEventListener("click", () => download("signalpost-export.json", JSON.stringify(visible(), null, 2), "application/json"));
 renderFilters(); renderList(); clearInspector();
+// On a wide screen, open the first company so the page never starts empty.
+window.addEventListener("load", () => {
+  if (window.innerWidth > 760 && companies.length && !document.body.classList.contains("show-detail")) renderCompany(companies[0].org);
+});
 </script>
 </body>
 </html>

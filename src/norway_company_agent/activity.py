@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import html as html_lib
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -92,7 +93,12 @@ NON_ARTICLE_TITLE = re.compile(r"^(?:kontakt|contact|om oss|about|personvern|pri
 # Sample posts that site builders create (WordPress "Hello world!", Wix's lorem-ipsum posts).
 PLACEHOLDER_TITLE = re.compile(
     r"^(?:hello world|hei verden|hallo verden|lorem ipsum|hvor kommer det fra|hvorfor bruker vi det|hva er lorem ipsum|"
-    r"sample page|sample post|eksempelside|eksempelinnlegg|my first blog post|welcome to wordpress|untitled|blog post title|post title)\b",
+    r"sample page|sample post|eksempelside|eksempelinnlegg|my first blog post|welcome to wordpress|untitled|blog post title|post title)\b"
+    # Website builders' (Wix, Squarespace, WordPress themes) default blog posts, in English and Norwegian.
+    r"|^(?:design (?:a|en) (?:stunning|vakker|flott) blogg?|grow your blog community|bygg et (?:helt )?bloggsamfunn|"
+    r"prep your blog for launch|gjør bloggen (?:din )?klar|this is your blog post|dette er (?:ditt|et) blogginnlegg|"
+    r"your (?:first|new) blog post|ditt (?:første|nye) blogginnlegg|create a blog post|"
+    r"test(?:ing|innlegg|post|side)?|tester)\b",
     re.IGNORECASE,
 )
 # Headlines about criminal charges or convictions name or concern individuals; that is
@@ -102,6 +108,19 @@ CRIMINAL_MATTER = re.compile(
     r"fengsel\w*|pedofil\w*|convicted|sentenced|rape|sexual assault)\b",
     re.IGNORECASE,
 )
+# A title that is only a company name ("Elaris Elektrotavler AS") is a client or partner
+# reference page, not news about this company.
+_LEGAL_SUFFIXES = {"AS", "ASA", "AB", "ANS", "DA", "SA", "KS", "ENK", "NUF", "GMBH", "LTD", "INC", "OY", "APS"}
+
+
+def _is_company_name_title(title: str) -> bool:
+    """True for a bare company name: a legal-form suffix and every other word capitalised
+    ("Elaris Elektrotavler AS"), not a headline that ends in a name ("Ny avtale med X AS")."""
+    words = title.replace(",", " ").split()
+    if not 2 <= len(words) <= 6 or words[-1].rstrip(".").upper() not in _LEGAL_SUFFIXES:
+        return False
+    return all(w[:1].isupper() or w[:1].isdigit() or w in {"&", "-", "og", "i"} for w in words[:-1])
+
 LINK_TEXT_TITLES = {
     "les mer", "read more", "les hele saken", "se alle", "se mer", "mer", "more", "vis alle",
     "flere nyheter", "flere prosjekter", "alle nyheter", "all news", "neste", "forrige",
@@ -147,6 +166,8 @@ def is_publishable_news(act: "ActivityRecord", today: date | None = None) -> boo
         return False
     if PLACEHOLDER_TITLE.search(title) or CRIMINAL_MATTER.search(title):
         return False
+    if _is_company_name_title(act.title.strip()):
+        return False  # a page named after a company (a client or partner reference), not news
     page_itself = bool(act.found_on_url) and act.source_url.split("#", 1)[0].rstrip("/") == act.found_on_url.split("#", 1)[0].rstrip("/")
     if page_itself and not date_from_url(act.source_url) and not has_path_word(parsed.path):
         return False  # an ordinary page carrying a publish date is not an article
@@ -168,7 +189,7 @@ TITLE_SECTION_PREFIX = re.compile(r"^(?:nyheter|nyhet|news|aktuelt|pressemelding
 def clean_activity_title(title: str | None) -> str | None:
     if not title:
         return None
-    cleaned = re.sub(r"\s+", " ", str(title)).strip()
+    cleaned = re.sub(r"\s+", " ", html_lib.unescape(str(title))).strip()
     cleaned = TITLE_DATE_PREFIX.sub("", cleaned)
     cleaned = TITLE_TIME_PREFIX.sub("", cleaned)
     cleaned = re.sub(r"^\s*\|?\s*regulatory information\s*", "", cleaned, flags=re.IGNORECASE)
@@ -780,6 +801,11 @@ def extract_activity_observations(profile: dict[str, Any]) -> list[dict[str, Any
             if not specific or not all(token in title_compact for token in specific):
                 continue  # article belongs to the wider site, not this company's section
         clean_url = re.sub(r"(?<!:)/{2,}", "/", act.source_url)
+        # Feed links carry tracking parameters (?utm_source=rss…); the article's own URL is without them.
+        parsed_url = urlparse(clean_url)
+        if parsed_url.query:
+            kept = [pair for pair in parsed_url.query.split("&") if pair and not pair.casefold().startswith(("utm_", "fbclid=", "gclid="))]
+            clean_url = parsed_url._replace(query="&".join(kept)).geturl()
         if clean_url != act.source_url:
             act = replace(act, source_url=clean_url)
         canonical = clean_url.split("#", 1)[0].rstrip("/")

@@ -37,7 +37,15 @@ def extract_all_adapter_observations(
     seen_ids: set[str] = set()
 
     for adapter in active_adapters:
-        for obs in adapter.extract_observations(profile):
+        # One source breaking must not discard every other source's facts for the company.
+        try:
+            observations = adapter.extract_observations(profile)
+        except Exception as exc:  # noqa: BLE001
+            profile.setdefault("adapter_errors", []).append(
+                {"adapter": type(adapter).__name__, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            )
+            continue
+        for obs in observations:
             obs_id = str(obs.get("id") or "")
             if obs_id and obs_id not in seen_ids:
                 seen_ids.add(obs_id)

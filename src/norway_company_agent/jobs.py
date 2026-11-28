@@ -73,6 +73,12 @@ CAREER_INDEX_SEGMENTS = {
     "ledige-jobber", "vacancies", "jobb-hos-oss", "rekruttering", "open-positions", "join-us",
     "bli-med-pa-laget", "en", "no", "nb",
 }
+# A title made only of careers vocabulary names a careers page, not a role.
+CAREER_WORDS_ONLY = re.compile(
+    r"(?:(?:jobb(?:e)?|jobs?|karriere|career(?:s)?|ledige|stillinger?|vacanc(?:y|ies)|rekruttering|"
+    r"og|and|&|hos|oss|with|us|at|work|arbeid|i|med|bli|join|our|team|ditt|din|neste|steg|muligheter|opportunities)\s*)+",
+    re.IGNORECASE,
+)
 JOB_LINK_TEXT = {
     "les mer", "read more", "se stilling", "se stillingen", "søk her", "søk nå", "apply", "apply now",
     "søk", "mer info", "se alle stillinger", "alle stillinger", "se ledige stillinger", "view all jobs",
@@ -189,6 +195,17 @@ def is_publishable_job(job: "JobRecord") -> bool:
         return False
     if "linkedin.com" in job.source_url and not any(kw in url_path for kw in ("/jobs", "/job/", "/view/")):
         return False
+    if "linkedin.com" in job.source_url and re.search(r"/(?:in|company|school|showcase)/", url_path):
+        return False  # a person's or company's LinkedIn page is not a job ad
+    path_segments = [seg for seg in url_path.split("/") if seg]
+    if any(seg in {"search", "sok", "søk", "soek", "filter", "results"} for seg in path_segments):
+        return False  # a job site's search or filter page (finn.no/job/search?location=…), not one ad
+    if re.search(r"(?:^|/)(?:log-?in|sign-?in|sign-?up|register|registrer|account|konto|profil)(?:\.php|\.aspx?|/|$)", url_path):
+        return False  # an applicant-tracking system's log-in or sign-up page
+    if re.match(r"^(?:logg? inn|log in|sign in|registrer deg|register|sign up|min side|my profile)\b", title):
+        return False
+    if CAREER_WORDS_ONLY.fullmatch(title):
+        return False  # "Jobb og karriere", "Karriere hos oss": a careers page, not one role
     if job.extraction_method in ("jsonld", "ats_link"):
         return True
     segments = [seg for seg in urlparse(job.source_url).path.casefold().split("/") if seg]
@@ -238,6 +255,12 @@ def clean_job_title(title: str | None) -> str | None:
     cleaned = re.sub(r"\s+", " ", str(title)).strip()
     cleaned = re.sub(r"^[-–—•*|:]+\s*", "", cleaned)
     cleaned = re.sub(r"\s*[-–—•*|:]+$", "", cleaned).strip()
+    # Job sites append their own name to the page title ("… | FINN.no", "… - Webcruiter").
+    cleaned = re.sub(
+        r"\s+[|–—-]\s+(?:finn(?:\.no)?|nav|arbeidsplassen|webcruiter|jobbnorge(?:\.no)?|teamtailor|"
+        r"recman|easycruit|hr-manager|linkedin|karrierestart(?:\.no)?|jobylon|reachmee)\s*$",
+        "", cleaned, flags=re.IGNORECASE,
+    ).strip()
     if not cleaned or len(cleaned) < 3:
         return None
     if cleaned.casefold() in GENERIC_CAREER_TITLES:
@@ -676,6 +699,12 @@ def extract_jobs_from_crawl_material(
                     job_id=j_id,
                     company_orgnr=org_nr,
                     job_title=jb_text,
+                    location=None,
+                    employment_type=None,
+                    department=None,
+                    description=None,
+                    published_at=None,
+                    deadline=None,
                     source_url=jb_url,
                     found_on_url=p_url,
                     retrieved_at=utc_now(),

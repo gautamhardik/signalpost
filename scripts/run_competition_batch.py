@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import traceback
@@ -36,7 +37,9 @@ from norway_company_agent.discovery import (  # noqa: E402
     calculate_discovery_opportunity,
     choose_search_candidate,
     generate_company_candidate_sources,
+    BRAVE_SEARCH_KEY_ENV,
     normalize_candidate_url,
+    search_brave_api,
     search_lite_duckduckgo,
 )
 from norway_company_agent.evidence import evidence, normalize_evidence_states, utc_now  # noqa: E402
@@ -307,6 +310,10 @@ def main() -> None:
                             {"rank": rank, "url": item.get("url"), "title": item.get("title") or "", "snippet": item.get("content") or "", "provider": "search_endpoint", "query": query}
                             for rank, item in enumerate(body.get("results", []), start=1)
                         ]
+                    elif os.environ.get(BRAVE_SEARCH_KEY_ENV):
+                        budget.charge(1)
+                        metrics["requests"] += 1
+                        results, search_raw = search_brave_api(query, os.environ[BRAVE_SEARCH_KEY_ENV])
                     else:
                         budget.charge(1)
                         metrics["requests"] += 1
@@ -434,7 +441,15 @@ def main() -> None:
                 merge_live_registry(profile)
 
                 if "website" in requested_modules:
-                    research_website(profile, allowance.for_company(), metrics)
+                    # A website that drops the connection fails the website module only; the
+                    # company's registry facts and other sources still make a complete result.
+                    try:
+                        research_website(profile, allowance.for_company(), metrics)
+                    except Exception as exc:  # noqa: BLE001
+                        profile["evidence"]["website"] = evidence(
+                            "website", "failed", "company_website", "",
+                            note=f"Website research failed: {type(exc).__name__}: {str(exc)[:200]}",
+                        )
 
                 if "external_footprint" in requested_modules:
                     observations = extract_profile_footprint_observations(profile)

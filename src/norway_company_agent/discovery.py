@@ -911,6 +911,46 @@ class SearchCircuitBreaker:
 DEFAULT_SEARCH_CIRCUIT_BREAKER = SearchCircuitBreaker()
 
 
+BRAVE_SEARCH_KEY_ENV = "SIGNALPOST_BRAVE_API_KEY"
+
+
+def search_brave_api(query: str, api_key: str, *, timeout: float = 6.0, count: int = 10) -> tuple[list[dict[str, Any]], bytes | None]:
+    """Candidate discovery through the official Brave Search API (a documented, keyed search API).
+
+    The key comes only from the SIGNALPOST_BRAVE_API_KEY environment variable. Results are
+    candidates: a site is published only after it is fetched and passes the identity gate.
+    """
+    import json as _json
+
+    clean_q = " ".join(str(query or "").split())
+    if not clean_q or not api_key:
+        return [], None
+    url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode(
+        {"q": clean_q, "country": "NO", "search_lang": "nb", "count": count, "safesearch": "moderate"}
+    )
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/json",
+        "X-Subscription-Token": api_key,
+        "User-Agent": "signalpost-research/0.3",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    body = _json.loads(raw.decode("utf-8", errors="ignore"))
+    results = [
+        {
+            "url": item.get("url"),
+            "title": item.get("title") or "",
+            "snippet": re.sub(r"<[^>]+>", "", item.get("description") or ""),
+            "rank": rank,
+            "provider": "brave_search_api",
+            "query": clean_q,
+        }
+        for rank, item in enumerate((body.get("web") or {}).get("results") or [], start=1)
+        if item.get("url")
+    ]
+    return results, raw
+
+
 def search_lite_duckduckgo(
     query: str,
     *,

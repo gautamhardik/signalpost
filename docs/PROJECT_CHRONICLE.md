@@ -308,3 +308,24 @@ A brutal, comprehensive, zero-stone-unturned audit across all four functional di
 
 
 
+
+## Milestone 2026-11-28: Final-review forensics, random-sample audits and precision/synthesis hardening
+
+### Context
+The final Builderr review (27 Nov) scored commit `e723da13` (submitted 1 Nov; the 13 Nov commits were never submitted): rank 23/110, 53.91/100, recall 35%, precision 69.1%, 84 wrong-company facts, 86 "job ads" that were personal LinkedIn profiles. Every leaderboard row fits: recall points = precision × min(40, ≈1.28 × recall%), evidence points = 0.75 × recall points, so above ≈31% recall only precision moves the score.
+
+### Method
+Both commits were run on a fresh random 100-company sample (no overlap with any project data) and every web fact was hand-checked; fixes were then confirmed on a second, unseen holdout sample of 100.
+
+### Root causes and fixes
+- Job-board links crashed the company (`JobRecord` missing arguments since 20 Oct); adapters now fail alone, and a website network error fails only the website module.
+- Search-found social profiles were published on name spelling alone for multi-word names; they now need the organisation number or the registered place in the search result.
+- Owner/group sites lent their content (Merkantilbygg's profiles for ULLEVÅLSVEIEN 1 AS; Axpo group news for AXPO NORDIC AS): the website stays published, its profiles, news and jobs are not attributed, and the relationship is stated.
+- Non-postings published as jobs: LinkedIn person/company pages, job-site search/filter pages, ATS log-in/sign-up pages, careers-page titles.
+- Non-news published as news: website-builder template and test posts, client-reference pages titled only with a company name; HTML entities decoded and tracking parameters stripped.
+- Executive summary rewritten to the brief: filed numbers with period, what it does (site or registered activity), leaders and workplaces, hiring and latest dated update, recent register changes and unknowns, each with its source; employee count from the live register.
+- Viewer: companies with the most verified data first, plain filter labels, first company opened on wide screens.
+- Optional `SIGNALPOST_BRAVE_API_KEY` search provider (candidates only; identity gate unchanged).
+
+### Results (holdout sample, 100 unseen companies)
+100/100 envelopes, 0 failed companies, 20 verified websites, 65 published web facts, all judged correct on manual review except one borderline group job-board signal. Tests: 170 passed. Report in `submission/smoke-test-100/`.

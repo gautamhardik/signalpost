@@ -773,120 +773,198 @@ def _growth_signals(profile: dict[str, Any], observations: list[dict[str, Any]])
     }
 
 
-def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
-    """Generate accurate, evidence-backed company intelligence summary without LLM hallucination.
+def _short_description(text: str, limit: int) -> str:
+    """The website description shortened for a summary sentence: its first sentence when that
+    fits, otherwise cut at a word boundary with an ellipsis. No trailing full stop."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    first = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+    if len(first) <= limit:
+        return first.rstrip(" .")
+    cut = first[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.-–")
+    return cut + "…"
 
-    Structure strictly satisfies Builderr evaluation criteria:
-    1. Sentence 1: Buyer-First Fact + Source + Latest Fiscal Year + YoY % change.
-    2. Sentence 2: What the company does & commercial scale in municipality.
-    3. Sentence 3: Verified digital channels, open job postings, and company announcements.
-    4. Final Sentence: Explicit unknowns and unfiled/unverified items.
+
+def _money(currency: str, value: float) -> str:
+    return f"{currency} {value:,.0f}"
+
+
+def _join_words(items: list[str]) -> str:
+    items = [item for item in items if item]
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
+    """A short, sourced brief answering what a buyer, applicant or partner asks first.
+
+    Order: latest filed numbers; what the company does and where; who leads it and its
+    registered workplaces; hiring and dated public activity; recent register changes; and
+    what could not be established. Every sentence names the source it rests on, and nothing
+    is stated that the profile's evidence does not hold.
     """
     name = profile.get("name") or "The company"
     org = profile.get("organisation_number") or ""
     ind = profile.get("industry_label") or profile.get("industry_code") or "commercial operations"
     muni = profile.get("municipality") or "Norway"
-    emp = profile.get("employees")
     legal_form = profile.get("legal_form") or "entity"
+    form_label = LEGAL_FORM_LABELS.get(str(legal_form), f"registered organisation ({legal_form})")
 
     evidence = profile.get("evidence") or {}
+    live_rec = evidence.get("registry_live") or {}
+    live = (live_rec.get("value") or {}) if live_rec.get("status") == "available" else {}
+    reg = (evidence.get("registry") or {}).get("value") or {}
+    emp = live.get("employees") if live.get("employees") is not None else profile.get("employees")
+
     web_val = (evidence.get("website") or {}).get("value") or {}
-    web_ok = (evidence.get("website") or {}).get("status") == "available" and bool((web_val.get("identity_assessment") or {}).get("publishable"))
+    assessment = web_val.get("identity_assessment") or {}
+    web_ok = (evidence.get("website") or {}).get("status") == "available" and bool(assessment.get("publishable"))
+    web_own = web_ok and assessment.get("content_attributable", True)
+    host = (urlparse(web_val.get("final_url") or "").hostname or "").removeprefix("www.") if web_ok else ""
 
     fp_obs = (evidence.get("external_footprint", {}).get("value") or {}).get("observations", [])
     jobs = [o for o in fp_obs if o.get("signal_type") == "job_posting"]
     hiring_sigs = [o for o in fp_obs if o.get("signal_type") == "hiring_signal"]
-    news = [o for o in fp_obs if o.get("platform") == "news"]
-    soc_obs = [o for o in fp_obs if o.get("signal_type") == "profile_handle" and o.get("platform") != "brreg"]
+    news = sorted(
+        (o for o in fp_obs if o.get("platform") == "news" and (o.get("metrics") or {}).get("activity_date")),
+        key=lambda o: (o.get("metrics") or {}).get("activity_date") or "", reverse=True,
+    )
+    socials = sorted({str(o.get("platform") or "").capitalize() for o in fp_obs
+                      if o.get("signal_type") == "profile_handle" and o.get("platform") not in (None, "brreg")})
 
     fin_status = (evidence.get("financials") or {}).get("status")
     fin_records = ((evidence.get("financials") or {}).get("value") or {}).get("records") or []
     records_with_rev = [r for r in fin_records if isinstance(r.get("revenue"), (int, float))]
 
     parts: list[str] = []
+    has_emp = isinstance(emp, int) and emp > 0
+    emp_str = f", with {emp} registered employees" if has_emp else ""
+    emp_tail = f"; the register lists {emp} employees" if has_emp else ""
 
-    # --- Sentence 1: Buyer-First Fact + Source + Latest Fiscal Year + YoY % ---
-    emp_str = f" with {emp} registered employees" if (emp is not None and emp > 0) else ""
+    # 1. Latest filed numbers first (buyer-first), with their reporting period.
     if records_with_rev:
         latest = records_with_rev[0]
-        rev = latest["revenue"]
         curr = latest.get("currency") or "NOK"
-        til_dato = str((latest.get("period") or {}).get("tilDato") or "")
-        year = latest.get("year") or (int(til_dato[:4]) if len(til_dato) >= 4 and til_dato[:4].isdigit() else None)
+        period_end = str((latest.get("period") or {}).get("tilDato") or "")
+        year = latest.get("year") or (int(period_end[:4]) if period_end[:4].isdigit() else None)
         year_str = f" in {year}" if year else ""
-
         prior = next((r for r in records_with_rev[1:] if r.get("account_type") == latest.get("account_type")), None)
         growth_str = ""
-        if prior and isinstance(prior.get("revenue"), (int, float)) and prior["revenue"] > 0:
-            pct = (rev - prior["revenue"]) / abs(prior["revenue"])
-            prior_til = str((prior.get("period") or {}).get("tilDato") or "")
-            prior_yr = prior.get("year") or (int(prior_til[:4]) if len(prior_til) >= 4 and prior_til[:4].isdigit() else None)
-            from_yr = f" from {prior_yr}" if prior_yr else ""
-            direction = "up" if pct >= 0 else "down"
-            growth_str = f" ({direction} {pct:+.1%}{from_yr})"
-
-        parts.append(f"Reported {curr} {rev:,.0f} revenue{year_str}{growth_str}{emp_str} according to Regnskapsregisteret annual accounts and Brønnøysund Enhetsregisteret.")
+        if prior and prior.get("revenue", 0) > 0:
+            pct = (latest["revenue"] - prior["revenue"]) / abs(prior["revenue"])
+            prior_end = str((prior.get("period") or {}).get("tilDato") or "")
+            prior_year = prior.get("year") or (int(prior_end[:4]) if prior_end[:4].isdigit() else None)
+            since = f" from {prior_year}" if prior_year else ""
+            growth_str = f" ({'up' if pct >= 0 else 'down'} {abs(pct):.1%}{since})"
+        results = []
+        for key, profit, loss in (("operating_result", "an operating profit", "an operating loss"), ("annual_result", "a net profit", "a net loss")):
+            amount = latest.get(key)
+            if isinstance(amount, (int, float)):
+                results.append(f"{profit if amount >= 0 else loss} of {_money(curr, abs(amount))}")
+        result_str = f", {_join_words(results)}" if results else ""
+        period_str = f" for the period ending {period_end}" if period_end else ""
+        parts.append(
+            f"Reported {_money(curr, latest['revenue'])} revenue{year_str}{growth_str}{result_str}{emp_str} "
+            f"(Regnskapsregisteret annual accounts{period_str}; Brønnøysund Enhetsregisteret)."
+        )
     elif fin_status in ("failed", "source_error"):
-        parts.append(f"Financial accounts lookup failed (Regnskapsregisteret request failed); operates with {emp or 0} registered employees according to Brønnøysund Enhetsregisteret.")
+        parts.append(f"Its annual accounts could not be retrieved because the Regnskapsregisteret request failed{emp_tail}.")
     elif fin_status == "blocked":
-        parts.append(f"Financial accounts lookup was blocked by source; operates with {emp or 0} registered employees according to Brønnøysund Enhetsregisteret.")
-    elif jobs:
-        sample_title = (jobs[0].get("metrics") or {}).get("job_title") or "active recruitment"
-        parts.append(f"Maintains active recruitment for {sample_title}{emp_str} according to verified website records and Brønnøysund Enhetsregisteret.")
-    elif web_ok and web_val.get("description"):
-        desc_sample = web_val["description"][:100].rstrip(".")
-        parts.append(f"Active commercial operation providing {desc_sample}{emp_str} according to verified website records and Brønnøysund Enhetsregisteret.")
-    elif emp is not None and emp > 0:
-        parts.append(f"Operates with {emp} registered employees in {muni} according to Brønnøysund Enhetsregisteret.")
+        parts.append(f"Its annual accounts lookup was refused by Regnskapsregisteret{emp_tail}.")
+    elif has_emp:
+        parts.append(f"Operates with {emp} registered employees in {muni} (Brønnøysund Enhetsregisteret); no filed annual accounts were available.")
     else:
-        parts.append(f"Registered commercial entity operating in {muni} within {ind} according to Brønnøysund Enhetsregisteret.")
+        parts.append(f"No filed annual accounts or registered employees were available for this {form_label} in {muni} (Brønnøysund Enhetsregisteret).")
 
-    # --- Sentence 2: What the Company Does & Scale ---
-    desc = ""
-    if web_ok and web_val.get("description"):
-        raw_desc = web_val["description"].strip()
-        if len(raw_desc) > 140:
-            raw_desc = raw_desc[:137].rstrip() + "..."
-        if len(raw_desc) > 15 and not raw_desc.casefold().startswith("home"):
-            desc = raw_desc
-
-    if desc:
-        parts.append(f"Based in {muni}, {name} (Org.nr {org}) is a registered {legal_form} providing {desc}.")
+    # 2. What it does and where: the company's own description when its site is verified as
+    # its own, otherwise the activity it registered with Enhetsregisteret.
+    founded = _date_only(live.get("founded_at"))
+    founded_str = f", founded {founded[:4]}," if founded else ""
+    site_desc = _short_description(web_val.get("description") or "", 160) if web_own else ""
+    if len(site_desc) <= 15 or site_desc.casefold().startswith("home"):
+        site_desc = ""
+    registered_activity = _short_description(live.get("activity_description") or reg.get("aktivitet") or "", 160)
+    if site_desc:
+        what = f"its website ({host}) describes it as “{site_desc}” (company website)"
+    elif registered_activity:
+        what = f"its registered activity is “{registered_activity}” (Enhetsregisteret)"
     else:
-        parts.append(f"Based in {muni}, {name} (Org.nr {org}) is a registered {legal_form} operating in {ind}.")
+        what = ""
+    lead = f"Based in {muni}, {name} (Org.nr {org}) is a {form_label}{founded_str} in {ind}"
+    parts.append(f"{lead}; {what}." if what else f"{lead} (Enhetsregisteret).")
+    if web_ok and not web_own:
+        parts.append(
+            f"Its registered website ({host}) belongs to a related organisation, so that site's profiles, "
+            f"news and jobs are not attributed to {name}."
+        )
 
-    # --- Sentence 3: Verified Digital, Hiring & News Signals with Sources ---
-    signals: list[str] = []
-    if web_ok:
-        web_url = (web_val.get("final_url") or "").rstrip("/")
-        host = urlparse(web_url).hostname or web_url
-        signals.append(f"its verified website ({host})")
-    elif soc_obs:
-        soc_names = ", ".join(sorted({str(o.get("platform") or "").capitalize() for o in soc_obs}))
-        signals.append(f"verified {soc_names} presence")
+    # 3. Who leads it and where it works.
+    roles = ((evidence.get("roles") or {}).get("value") or {}).get("roles") or []
+    people = [r for r in roles if isinstance(r, dict) and not r.get("inactive") and not r.get("organisation_number")]
+    ceo = next((r.get("name") for r in people if r.get("role_code") == "DAGL"), None)
+    chair = next((r.get("name") for r in people if r.get("role_code") == "LEDE"), None)
+    locations = ((evidence.get("locations") or {}).get("value") or {}).get("locations") or []
+    places = sorted({str((loc.get("address") or {}).get("poststed") or (loc.get("address") or {}).get("kommune") or "").title()
+                     for loc in locations} - {""})
+    leaders = []
+    if ceo and chair and ceo == chair:
+        leaders.append(f"{ceo} is both CEO and board chair")
+    else:
+        if ceo:
+            leaders.append(f"{ceo} is CEO")
+        if chair:
+            leaders.append(f"{chair} chairs the board")
+    workplace_str = ""
+    if locations:
+        count = len(locations)
+        where = f" ({_join_words(places[:4])})" if places else ""
+        workplace_str = f"{count} registered workplace{'s' if count != 1 else ''}{where}"
+    if leaders or workplace_str:
+        sentence = _join_words(leaders)
+        if workplace_str:
+            sentence = f"{sentence}, and it has {workplace_str}" if sentence else f"It has {workplace_str}"
+        parts.append(sentence[0].upper() + sentence[1:] + " (Brønnøysund roles and sub-unit registers).")
 
+    # 4. Hiring and dated public activity from the company's own verified sources.
+    activity: list[str] = []
+    if web_own and not site_desc and host:
+        activity.append(f"its verified website is {host}")
     if jobs:
-        sample_job = (jobs[0].get("metrics") or {}).get("job_title") or "active recruitment"
-        jb_src = urlparse(jobs[0].get("source_url") or "").hostname or "careers portal"
-        signals.append(f"active job postings for {sample_job} via {jb_src}")
+        title = (jobs[0].get("metrics") or {}).get("job_title") or "an open role"
+        job_host = (urlparse(jobs[0].get("source_url") or "").hostname or "").removeprefix("www.")
+        count = len(jobs)
+        activity.append(f"it is hiring, with {count} open role{'s' if count != 1 else ''} including “{title}” ({job_host})")
     elif hiring_sigs:
-        jb_host = (hiring_sigs[0].get("metrics") or {}).get("job_board") or "applicant tracking system"
-        signals.append(f"active recruitment infrastructure on {jb_host}")
-
+        sig = hiring_sigs[0]
+        board_url = (sig.get("metrics") or {}).get("job_board_url") or sig.get("source_url") or ""
+        board = (urlparse(board_url).hostname or "").removeprefix("www.")
+        activity.append(f"its website links to its job board{f' on {board}' if board else ''}")
     if news:
-        sample_news = (news[0].get("metrics") or {}).get("title") or news[0].get("title") or "recent announcement"
-        signals.append(f"latest company announcement: \"{sample_news}\"")
+        metrics = news[0].get("metrics") or {}
+        news_host = (urlparse(news[0].get("source_url") or "").hostname or "").removeprefix("www.")
+        activity.append(f"its latest dated update is “{metrics.get('title')}” ({metrics.get('activity_date')}, {news_host})")
+    if socials:
+        activity.append(f"it has {'a ' if len(socials) == 1 else ''}verified {_join_words(socials)} profile{'s' if len(socials) != 1 else ''}")
+    if activity:
+        text = _join_words(activity)
+        parts.append(text[0].upper() + text[1:] + ".")
 
-    if signals:
-        if len(signals) == 1:
-            sig_str = signals[0]
-        elif len(signals) == 2:
-            sig_str = f"{signals[0]} and {signals[1]}"
-        else:
-            sig_str = f"{', '.join(signals[:-1])}, and {signals[-1]}"
-        parts.append(f"Verified public signals include {sig_str}.")
+    # 5. Recent changes recorded in the register (news and accounts are covered above).
+    material_groups = ("daglig leder", "styre", "employee count", "name changed")
+    changes = [
+        event for event in _what_changed(profile, [])
+        if str(event.get("type", "")).startswith("registry.")
+        and str(event.get("description", "")).casefold().startswith(material_groups)
+    ][:2]
+    if changes:
+        listed = "; ".join(
+            f"{str(event['description'])[0].lower()}{str(event['description'])[1:]} ({event['date']})" for event in changes
+        )
+        parts.append(f"Recent register changes: {listed} (Enhetsregisteret).")
 
-    # --- Final Sentence: Explicit Unknowns ---
+    # 6. What could not be established.
     unknowns: list[str] = []
     if not records_with_rev:
         if fin_status in ("failed", "source_error"):
@@ -895,19 +973,16 @@ def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
             unknowns.append("annual financial accounts lookup was blocked")
         else:
             unknowns.append("annual financial accounts have not been filed with Regnskapsregisteret")
-
     if not web_ok:
         unknowns.append("no verified company website or digital channels were found")
     if not jobs and not hiring_sigs:
         unknowns.append("no open job postings or active hiring signals were detected")
     if not news:
         unknowns.append("no public dated news announcements were found")
-
+    if not ceo and not chair and (evidence.get("roles") or {}).get("status") == "available":
+        unknowns.append("no CEO or board chair is registered")
     if unknowns:
         parts.append("Still unknown: " + "; ".join(unknowns) + ".")
-    else:
-        parts.append("All primary corporate registry, financial, digital, and activity signals were verified.")
-
     return " ".join(parts)
 
 

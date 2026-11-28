@@ -563,6 +563,36 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     if chain_site_of_branch:
         # A chain homepage listing "Stjørdal" among its shops does not make its content the branch's.
         content_attributable = bool((org_digits and org_digits in compact_homepage_candidate) or exact_homepage_name)
+    owner_site_reason = None
+    if content_attributable and not ((org_digits and org_digits in compact_homepage_candidate) or exact_homepage_name):
+        # A registered website can be the owner's or the group's rather than this company's own.
+        # Its social profiles, news and jobs are then the owner's, not this company's.
+        final_url = value.get("final_url") or website.get("source_url") or ""
+        root = site_name_root(final_url)
+        compact_name = _compact_identity_text(profile.get("name"))
+        title_tokens_here = set(_tokens(value.get("title") or rendered.get("title") or ""))
+        if (
+            root and root not in compact_name
+            and not any(len(t) >= 3 and t in root for t in core)
+            and not (set(core) & title_tokens_here)
+        ):
+            # Ullevålsveien 1 AS (a property company) registers merkantilbygg.no, titled "Merkantilbygg AS":
+            # its owner's site. A brand site still naming the company (torp.no, "Sandefjord lufthavn
+            # Torp", for Sandefjord Lufthavn Drift AS) stays the company's own.
+            owner_site_reason = f"the site is named for another organisation ({root}), not this company"
+        registry_path = urllib.parse.urlparse("//" + registry_website.split("://")[-1]).path.rstrip("/")
+        final_path = urllib.parse.urlparse(final_url).path or "/"
+        if (
+            not owner_site_reason
+            and registry_path
+            and registry_domain_match
+            and not final_path.casefold().startswith(registry_path.casefold())
+        ):
+            # Axpo Nordic AS registers axpo.com/no, which redirects into the Swiss group's pages.
+            owner_site_reason = f"the registered address ({registry_website}) redirects out of the company's own section of the site"
+        if owner_site_reason:
+            content_attributable = False
+            reasons.append(f"content not attributed to this company: {owner_site_reason}")
     return {
         "status": status,
         "score": score,
@@ -633,6 +663,15 @@ def _place_words(profile: dict[str, Any]) -> set[str]:
     )))) | set(_tokens(profile.get("municipality"))) | BRANCH_WORDS
 
 
+def _registered_places(profile: dict[str, Any]) -> set[str]:
+    """The company's registered municipality and postal towns, as whole lower-case names."""
+    registry = profile.get("evidence", {}).get("registry", {}).get("value") or {}
+    values = [registry.get(key) for key in (
+        "forretningsadresse.kommune", "forretningsadresse.poststed", "postadresse.poststed", "postadresse.kommune",
+    )] + [profile.get("municipality")]
+    return {str(v).strip().casefold() for v in values if v and str(v).strip()}
+
+
 def branch_of_site_owner(profile: dict[str, Any], root: str) -> bool:
     """True when the company is a local branch of the organisation the domain belongs to:
     the domain spells name words and the rest of the name is a place or branch word
@@ -679,25 +718,26 @@ def assess_social_identity(
     site's own name (``site_root``) and the company is not a branch on a parent's site.
     """
     core = _tokens(profile.get("name"))
-    # Strict disambiguation: search results for common single-token / surname companies
-    # (e.g. SOLBERG AS, BYGG AS) MUST be corroborated by OrgNr, municipality or exact legal name in snippet/title.
+    # A profile found through web search, not linked from the company's verified site, is tied
+    # to the company only by what the search result itself shows. A handle that spells the
+    # name proves nothing on its own (many companies share a name), so every search-found
+    # profile needs the organisation number or the company's registered place in the result.
     if is_search_discovery:
         org_nr = str(profile.get("organisation_number") or "")
-        municipality = str(profile.get("municipality") or "").casefold()
-        legal_name = str(profile.get("name") or "").casefold()
         context_lower = (context_snippet + " " + link.get("title", "")).casefold()
-        has_corroboration = (
-            (org_nr and org_nr in context_lower)
-            or (municipality and len(municipality) >= 4 and municipality in context_lower)
-            or (legal_name and legal_name in context_lower)
+        compact_context = re.sub(r"\s+", "", context_lower)
+        places = {p for p in _registered_places(profile) if len(p) >= 4}
+        has_corroboration = bool(
+            (org_nr and org_nr in compact_context)
+            or any(re.search(rf"(?<![\w]){re.escape(p)}(?![\w])", context_lower) for p in places)
         )
-        if len(core) <= 1 and not has_corroboration:
+        if not has_corroboration:
             return {
                 **link,
                 "identity_score": 0.25,
                 "publishable": False,
                 "matched_tokens": [],
-                "reason": "search-discovered social profile for single-word company lacks OrgNr or municipality corroboration",
+                "reason": "search-found social profile: the result shows neither the organisation number nor the registered place",
                 "method": "search_social_strict_disambiguation",
             }
     parsed = urllib.parse.urlparse(link.get("url") or "")

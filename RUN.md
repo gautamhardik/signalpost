@@ -58,6 +58,10 @@ Every module of every company carries exactly one of:
 | `--open` | off | Open the viewer in the default browser when the run finishes |
 | `--expected-count N` | none | Fail fast if the input does not contain exactly N companies |
 | `--bulk <file>` | auto | Local Brreg snapshot to read first (SQLite, CSV or JSONL.GZ) |
+| `--search-endpoint <url>` | none | SearXNG-compatible JSON search endpoint for website discovery |
+
+## Search API key (optional)
+Set `SIGNALPOST_BRAVE_API_KEY` to use the official Brave Search API for website discovery. The key is read only from this environment variable and is never written to outputs. Search results are only candidates: a site is published after it is fetched and passes the identity gate. Without a key (and without `--search-endpoint`) the agent falls back to keyless search, which is often unavailable, and relies on the registry website, e-mail domain and name-derived domain candidates.
 
 ## Refresh run
 ```bash
@@ -70,6 +74,6 @@ uv run pytest -q
 ```
 
 ## Operational profile
-- **External API cost**: $0.00. No paid APIs, LLM tokens or credentialed services.
+- **External API cost**: $0.00 by default. No LLM tokens. With `SIGNALPOST_BRAVE_API_KEY` set, at most 2 search requests per company without a registry-verified website.
 - **Sources**: Brønnøysund open APIs (NLOD) and the company's own public website (pages, sitemap, RSS/Atom feed), respecting robots.txt.
 - **Failure handling**: an error on one company marks that company `failed` and the run continues; no input is dropped.

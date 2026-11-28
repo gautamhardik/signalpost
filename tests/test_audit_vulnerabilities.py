@@ -361,14 +361,14 @@ def test_buyer_first_summary_starts_with_commercial_scale_and_citations():
     }
 
     summary = generate_deterministic_company_summary(profile)
-    # 1. Must open with revenue, year, YoY %, and explicit citation
-    assert summary.startswith("Reported NOK 100,000,000 revenue in 2024 (up +25.0% from 2023) with 23000 registered employees according to Regnskapsregisteret annual accounts and Brønnøysund Enhetsregisteret.")
+    # 1. Must open with revenue, year, YoY %, and an explicit source citation
+    assert summary.startswith("Reported NOK 100,000,000 revenue in 2024 (up 25.0% from 2023), with 23000 registered employees (Regnskapsregisteret annual accounts; Brønnøysund Enhetsregisteret).")
     # 2. Must not start with boilerplate
     assert not summary.startswith("EQUINOR ASA (Org.nr")
-    # 3. Sentence 2 must state what company does and scale in municipality
-    assert "Based in STAVANGER, EQUINOR ASA (Org.nr 923609016) is a registered ASA" in summary
-    # 4. Sentence 3 must cite verified website host
-    assert "Verified public signals include its verified website (www.equinor.com)." in summary
+    # 3. States what the company is and where
+    assert "Based in STAVANGER, EQUINOR ASA (Org.nr 923609016) is a public limited company (ASA)" in summary
+    # 4. Cites the verified website host
+    assert "its verified website is equinor.com" in summary.casefold()
     # 5. Final sentence must state explicit unknowns
     assert "Still unknown:" in summary
 
@@ -387,8 +387,8 @@ def test_buyer_first_summary_for_unfiled_accounts():
     }
 
     summary = generate_deterministic_company_summary(profile)
-    assert summary.startswith("Operates with 4 registered employees in RINGERIKE according to Brønnøysund Enhetsregisteret.")
-    assert "Based in RINGERIKE, ISABELLA CAFE AS (Org.nr 932415313) is a registered AS operating in Bakervarer." in summary
+    assert summary.startswith("Operates with 4 registered employees in RINGERIKE (Brønnøysund Enhetsregisteret); no filed annual accounts were available.")
+    assert "Based in RINGERIKE, ISABELLA CAFE AS (Org.nr 932415313) is a private limited company (AS) in Bakervarer" in summary
     assert "Still unknown: annual financial accounts have not been filed with Regnskapsregisteret" in summary
 
 
