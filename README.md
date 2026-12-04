@@ -60,11 +60,12 @@ Every evidence record in a profile has this shape (a real `financials` record):
 A candidate website is **accepted or rejected deterministically**:
 * **Direct Match**: The company's 9-digit organisation number appears on the site, including its footer or contact block.
 * **Registry Domain Match**: The registry's website field and e-mail domain both point to the site. Shared mail hosts such as gmail.com never count.
-* **Corroborated Name Match**: The legal name appears on the site together with the registered street address, postcode, city or phone, or a registered CEO or board member's name.
-* **Conflict Rejection**: A different organisation number on the site, a parked or for-sale domain, or a name-only match on an unrelated domain is never published. Name-only matches are reported as `ambiguous`.
+* **Corroborated Name Match**: The legal name appears on the site together with the registered street (the street itself, never a care-of name), the postcode written next to its place, the phone number, or a registered CEO or board member's name.
+* **Conflict Rejection**: Organisation numbers are read from every crawled page. A site that shows another legal entity's number and not this company's is never published; the other entity is looked up in Enhetsregisteret and named in the result, so a sister, parent or managing company's site is reported as `ambiguous` with its owner. A parked, for-sale or hosting-placeholder page, or a name-only match on an unrelated domain, is never published either.
+* **Family and Group Names**: A site that carries a family name without the word that sets this company apart ("Eiendom", "Holding", "Invest"), or a group's domain guessed for one of its local companies, is not published unless the company's own organisation number is on it.
 * **Aggregator Blocking**: Directory sites (*Proff, 1881, Purehelp, Gulesider, CompanyWall* and others) are never treated as the company's website.
 
-A social profile linked from the verified site is published when its handle carries the company's legal name, or when it is the verified site's own name (`x.com/g3i_no` on `g3i.no`). A local branch on a parent organisation's site (Naturvernforbundet i Sandnes on `naturvernforbundet.no`) does not inherit the parent's profiles, and a profile claimed by two companies in the same run is withheld.
+Search results are leads only, never evidence: a social profile is published only when the company's verified site links to it. A social profile linked from the verified site is published when its handle carries the company's legal name, or when it is the verified site's own name (`x.com/g3i_no` on `g3i.no`). A local branch on a parent organisation's site (Naturvernforbundet i Sandnes on `naturvernforbundet.no`) does not inherit the parent's profiles, and a profile claimed by two companies in the same run is withheld.
 
 ### 3. Refresh and Change Tracking
 Run with `--previous <profiles.jsonl>` to compare against an earlier run:
@@ -84,7 +85,7 @@ Run with `--previous <profiles.jsonl>` to compare against an earlier run:
        entity · annual accounts · roles · group · sub-units
                                │
                                ▼
-      Website: registry-listed site, then up to 3 candidate domains
+      Website: registry-listed site, then up to 10 candidate domains
             (≤ 40 website requests per company, robots.txt)
                                │
                                ▼
@@ -118,7 +119,7 @@ Every run writes a self-contained viewer over **that run's own profiles** to `<o
 - **What changed / what is unknown**: dated, sourced events and an explicit list of what could not be established.
 - **Compare and export**: side-by-side comparison of up to four companies; CSV or JSON export of the filtered set.
 
-To open it in one step, double-click `start.bat` (Windows; it runs the 10-company sample first if there is no run yet) or add `--open` to the run command. You can also open `out/run/viewer/index.html` directly.
+To open the viewer over your own run, add `--open` to the run command or open `out/run/viewer/index.html` directly. `start.bat` (Windows) serves the bundled sample viewer in `ui/` at http://localhost:8000.
 
 ---
 
@@ -130,7 +131,7 @@ signalpost/
 ├── uv.lock                     # Pinned, reproducible dependency lockfile
 ├── README.md                   # System documentation
 ├── RUN.md                      # Run command, outputs, result states and options
-├── start.bat                   # One click: runs the 10-company sample if needed, then opens the viewer (Windows)
+├── start.bat                   # One click: serves the bundled sample viewer in ui/ at http://localhost:8000 (Windows)
 ├── brreg-enheter.csv           # Brreg bulk registry snapshot (Git LFS, optional)
 │
 ├── data/
@@ -207,7 +208,7 @@ One command. Give it the company list (JSON, JSONL, or one organisation number p
 uv run python scripts/run_competition_batch.py --organisations data/fresh_10.jsonl --output-dir out/run
 ```
 
-It returns exactly one result per input, including companies it has never seen and numbers that are not registered. Each result carries one of six states: `available`, `not_available`, `blocked`, `not_applicable`, `ambiguous`, `failed`. Useful options:
+It returns exactly one result per input, including companies it has never seen, numbers that are not registered and rows that hold no organisation number at all (a bad row never stops the batch; repeated numbers are answered once). An envelope for every input is on disk from the first second and is updated as companies finish. Each result carries one of six states: `available`, `not_available`, `blocked`, `not_applicable`, `ambiguous`, `failed`. Useful options:
 
 | Option | Default | Purpose |
 |:---|:---|:---|
@@ -219,13 +220,13 @@ It returns exactly one result per input, including companies it has never seen a
 
 ### 4. Open the viewer
 One step, either way:
-- **Windows:** double-click `start.bat`. If no run exists yet, it first researches the 10-company sample in `data/fresh_10.jsonl` (a few minutes the first time), then opens the viewer in your browser. After that it opens instantly.
-- **Any system:** add `--open` to the run command and the viewer opens in your browser when the run finishes:
+- **Your own run (any system):** add `--open` to the run command and the viewer opens in your browser when the run finishes:
   ```bash
   uv run python scripts/run_competition_batch.py --organisations data/fresh_10.jsonl --output-dir out/run --open
   ```
 
 You can also open `out/run/viewer/index.html` directly at any time.
+- **Bundled sample (Windows):** double-click `start.bat` to serve the saved sample viewer in `ui/` at http://localhost:8000.
 
 ---
 

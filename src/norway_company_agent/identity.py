@@ -44,6 +44,133 @@ def _compact_digits(value: object) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
+def _spaced_text(value: object) -> str:
+    """Lower-case words and numbers separated by single spaces ("Markveien 32A, 0554 Oslo" ->
+    "markveien 32a 0554 oslo"), with Norwegian letters transliterated as in ``_tokens``."""
+    text = str(value or "").translate(str.maketrans({"ø": "o", "Ø": "O", "å": "a", "Å": "A", "æ": "ae", "Æ": "AE"}))
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+# Words that end a street name; a care-of address keeps the word before them too.
+_STREET_WORDS = {
+    "vei", "veg", "veien", "vegen", "gate", "gata", "gaten", "gt", "plass", "plassen", "alle", "allé",
+    "terrasse", "bakken", "brygge", "kai", "kaia", "torg", "torget", "sving", "svingen", "stien", "sti",
+    "tun", "tunet", "ring", "ringen", "lia", "haugen", "moen", "sletta", "bukta", "vika", "stranda",
+}
+_CARE_OF = re.compile(r"^\s*(?:c\s*/\s*o|co\s*/|v\s*/|att\.?\s*:?)\s*", re.IGNORECASE)
+
+
+def _street_patterns(address: object) -> list[str]:
+    """Regular expressions (over ``_spaced_text``) for the street part of a registered address.
+
+    "c/o Hans Hansen Friggs veg 13" yields the street "friggs veg 13", never the care-of
+    name; "Markveien 32A" also matches a page that writes "Markveien 32". A street that is
+    too short to identify anything yields nothing.
+    """
+    raw = str(address or "").strip()
+    if not raw:
+        return []
+    care_of = bool(_CARE_OF.match(raw))
+    raw = _CARE_OF.sub("", raw)
+    raw = raw.split(",")[0]
+    words = _spaced_text(raw).split()
+    if not words:
+        return []
+    number_at = next((i for i in range(len(words) - 1, -1, -1) if re.fullmatch(r"\d+[a-z]?", words[i])), None)
+    if number_at is None:
+        # No house number ("Torget", "Selsbakk Industripark"): only a long, specific name counts,
+        # and never the name of whoever the post is in care of.
+        if care_of or len("".join(words)) < 10:
+            return []
+        return [r"(?<![a-z0-9])" + r"\s*".join(re.escape(w) for w in words) + r"(?![a-z0-9])"]
+    street_words = words[:number_at]
+    if care_of:
+        # Keep only the street: its last word, plus the word before a generic street word.
+        keep = 2 if street_words and street_words[-1] in _STREET_WORDS else 1
+        street_words = street_words[-keep:]
+    if not street_words or len("".join(street_words)) < 4:
+        return []
+    number = re.match(r"\d+", words[number_at]).group(0)
+    letter = words[number_at][len(number):]
+    tail = (r"\s?" + re.escape(letter) + r"?") if letter else r"(?:\s?[a-z])?"
+    return [r"(?<![a-z0-9])" + r"\s*".join(re.escape(w) for w in street_words) + r"\s*" + number + tail + r"(?![a-z0-9])"]
+
+
+def _street_in_text(spaced: str, addresses: list[object]) -> bool:
+    return any(re.search(pattern, spaced) for address in addresses for pattern in _street_patterns(address))
+
+
+def _postcode_in_text(spaced: str, postcode: object, places: list[object]) -> bool:
+    """The four-digit postcode written as a postcode: on its own and followed by its place
+    ("0268 Oslo"). Four digits inside a phone number, a price or a year never count."""
+    code = _compact_digits(postcode)
+    if len(code) != 4:
+        return False
+    firsts = {(_spaced_text(place).split() or [""])[0] for place in places if place}
+    firsts = {word for word in firsts if len(word) >= 2}
+    if not firsts:
+        return False
+    for match in re.finditer(rf"(?<![a-z0-9]){code} (?:n )?([a-z]+)", spaced):
+        if match.group(1) in firsts:
+            return True
+    return False
+
+
+# Words that tell one company in a family from another ("Mur i Sør Eiendom AS" beside
+# "Mur i Sør AS"). A site that carries the family name without this word is the family's or
+# the operating company's site, not necessarily this company's.
+# Only ownership words: "drift" or "utvikling" usually name the operating company itself.
+ENTITY_QUALIFIERS = {
+    "eiendom", "eiendommer", "holding", "holdings", "invest", "investering", "investeringer", "kapital",
+    "capital", "property", "properties", "tomteselskap",
+}
+
+# Optional lookup of another organisation number found on a site: returns that entity's legal
+# name, or None when the number is not a registered organisation. The batch runner sets it to
+# a cached Enhetsregisteret lookup; without it every other organisation number is a conflict.
+ORG_NAME_RESOLVER = None
+
+_ORG_DIGITS = r"([89]\d{2}[\s.\xa0]?\d{3}[\s.\xa0]?\d{3})(?!\d)"
+_ORG_NUMBER_IN_CONTEXT = re.compile(
+    r"(?:"
+    r"\borg(?:anisasjons?|ani[sz]ation)?[\s.\-]*(?:nr|nummer|no|number|num|id)?[\s.:\-]*(?:NO[\s\-]?)?"   # Org.nr, Organisasjonsnummer, Organization number
+    r"|\bforetaks(?:nummer|nr|registeret)[\s.:\-]*(?:NO[\s\-]?)?"                                           # Foretaksregisteret, Foretaksnummer
+    r"|\b(?:vat|mva)[\s.\-]*(?:nr|no|nummer|number|id)?[\s.:\-]*(?:NO[\s\-]?)?"                              # VAT no, MVA-nr
+    r"|\bcompany\s+(?:reg(?:istration)?\.?\s*)?(?:no|number|nr)\.?[\s:]*"                                   # Company reg. no
+    r"|\bNO[\s\-]?"                                                                                          # NO 986 760 830 (MVA)
+    r")" + _ORG_DIGITS + r"|(?<!\d)" + _ORG_DIGITS + r"\s*(?:MVA|VAT)\b",
+    re.IGNORECASE,
+)
+
+
+def organisation_numbers_in_text(text: object) -> set[str]:
+    """Nine-digit organisation numbers a page presents as such ("Org.nr 986 760 830", "NO 986760830 MVA")."""
+    found = set()
+    for match in _ORG_NUMBER_IN_CONTEXT.finditer(str(text or "")):
+        digits = re.sub(r"\D", "", match.group(1) or match.group(2) or "")
+        if len(digits) == 9:
+            found.add(digits)
+    return found
+
+
+_LEGAL_FORM_WORDS = {"as", "asa", "sa", "ans", "da", "ba", "nuf", "ks", "enk", "sti", "ab", "ltd", "inc", "gmbh", "aps", "oy"}
+
+
+def _name_words(name: Any) -> frozenset[str]:
+    """The words of a legal name without its legal form, for subset comparison between entities."""
+    words = re.findall(r"[^\W_]+", str(name or "").casefold(), flags=re.UNICODE)
+    return frozenset(word for word in words if word not in _LEGAL_FORM_WORDS)
+
+
+def _name_compact(name: object) -> str:
+    """A legal name as one word without its legal form ("MUR I SØR AS" -> "murisor")."""
+    words = _spaced_text(name).split()
+    while words and words[-1] in {"as", "asa", "ans", "da", "sa", "ba", "iks", "ks", "nuf", "enk", "bbl", "sti"}:
+        words.pop()
+    return "".join(words)
+
+
 
 def _structured_names(value: Any) -> list[str]:
     names: list[str] = []
@@ -221,18 +348,15 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     identity_text = f"{candidate_text} {homepage_candidate_text}"
     compact_identity = _compact_identity_text(identity_text)
 
-    clean_reg_street = re.sub(r"[,/].*$", "", registry_street).strip()
-    street_match = bool(
-        registry_street
-        and (
-            _compact_identity_text(registry_street) in compact_identity
-            or (clean_reg_street and _compact_identity_text(clean_reg_street) in compact_identity)
-        )
-    )
+    spaced_identity = _spaced_text(identity_text)
+    registry_streets = [registry_value.get("forretningsadresse.adresse"), registry_value.get("postadresse.adresse")]
+    # The street itself, written as a street ("Friggs veg 13"), never the care-of name before it.
+    street_match = _street_in_text(spaced_identity, registry_streets)
 
-    postcode_match = bool(
-        registry_postcode
-        and registry_postcode in _compact_digits(identity_text)
+    # The postcode written as a postcode, next to its place ("0268 Oslo"), for either address.
+    postcode_match = any(
+        _postcode_in_text(spaced_identity, registry_value.get(f"{kind}.postnummer"), [registry_value.get(f"{kind}.poststed"), registry_value.get(f"{kind}.kommune")])
+        for kind in ("forretningsadresse", "postadresse")
     )
 
     city_match = bool(
@@ -264,12 +388,17 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
         sub_name = str(sub.get("name") or "")
         sub_core = [t for t in _tokens(sub_name) if t not in LEGAL_AND_GENERIC]
         sub_addr = sub.get("address") or {}
-        sub_postcode = _compact_digits(sub_addr.get("postnummer"))
-        sub_street = str(sub_addr.get("adresse") or "")
+        sub_street = sub_addr.get("adresse")
+        if isinstance(sub_street, list):
+            sub_street = " ".join(str(part) for part in sub_street if part)
         sub_name_in_page = bool(sub_core and (len(sub_core) >= 2 and all(t in candidate_tokens for t in sub_core)))
-        sub_addr_in_page = bool((sub_postcode and sub_postcode in _compact_digits(identity_text)) or
-                                (sub_street and _compact_identity_text(sub_street) in compact_identity))
-        if sub_name_in_page and (sub_addr_in_page or (sub_core and len(sub_core) >= 3)):
+        # The workplace's own address must be on the site: its name alone only repeats the
+        # company name and proves nothing about whose site this is.
+        sub_addr_in_page = (
+            _postcode_in_text(spaced_identity, sub_addr.get("postnummer"), [sub_addr.get("poststed"), sub_addr.get("kommune")])
+            or _street_in_text(spaced_identity, [sub_street])
+        )
+        if sub_name_in_page and sub_addr_in_page:
             subunit_match = True
             subunit_matched_name = sub_name
             break
@@ -368,6 +497,60 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
         and any(token in title_level for token in guess_specific)
     )
 
+    # Another organisation's number shown as an organisation number anywhere on the site (a
+    # contact or terms page, not only the homepage), while this company's own number is not
+    # shown: the site may belong to a sister, parent or managing company. With a register
+    # lookup available, the entity the site names in its title decides; a partner or customer
+    # merely mentioned on a site titled with this company's name is not a conflict.
+    page_orgs = {
+        str(number)
+        for page in value.get("pages", []) if not page.get("is_ats_board")
+        for number in page.get("organisation_numbers") or []
+    }
+    own_org_shown = bool(org_digits and (org_digits in re.sub(r"\D", "", candidate_text) or org_digits in page_orgs))
+    other_orgs = sorted((organisation_numbers_in_text(candidate_text) | found_org_numbers | page_orgs) - {org_digits} - subunit_orgs)
+    site_owner = None
+    if other_orgs and not own_org_shown:
+        own_compact = _name_compact(profile.get("name"))
+        own_named = bool(own_compact and len(own_compact) >= 3 and own_compact in title_level)
+        if ORG_NAME_RESOLVER is None:
+            has_conflicting_org = True
+        else:
+            resolved = []
+            for other in other_orgs[:4]:
+                try:
+                    other_name = ORG_NAME_RESOLVER(other)
+                except Exception:  # noqa: BLE001 - a failed lookup must not break the gate
+                    other_name = ""            # unknown: still another organisation's number
+                    resolved.append({"organisation_number": other, "name": ""})
+                if other_name:
+                    resolved.append({"organisation_number": other, "name": other_name})
+            named_other = next(
+                (item for item in resolved if len(_name_compact(item["name"])) >= 3 and _name_compact(item["name"]) in title_level),
+                None,
+            )
+            own_words = _name_words(profile.get("name"))
+            family_other = next(
+                (item for item in resolved if own_words and own_words < _name_words(item["name"])),
+                None,
+            )
+            if named_other:
+                site_owner = named_other          # the printed number breaks a tie between same-named siblings
+                has_conflicting_org = True
+            elif family_other:
+                # The only number on the site belongs to a longer-named relative ("Optiker Trond Weggersen AS"
+                # on a site found for "Weggersen AS"): the site is that company's, even though the shared
+                # name is in the title.
+                site_owner = family_other
+                has_conflicting_org = True
+            elif own_named:
+                has_conflicting_org = False       # the site is titled with this company's name
+            elif resolved:
+                site_owner = resolved[0]
+                has_conflicting_org = True
+            else:
+                has_conflicting_org = False       # the digits are not a registered organisation
+
     # A name match alone is not enough for a site found by guessing or search: common
     # words ("venture", "nyati") are shared by unrelated businesses worldwide. Such a
     # site must also be linked to the company by the registry, by a Norwegian address
@@ -425,7 +608,7 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
             or (len(core) >= 2 and core[-1] in GENERIC_STEM_TAILS and domain_stem == core[0])
         )
     )
-    org_in_site = bool(org_digits and (org_digits in compact_homepage_candidate or org_digits in compact_candidate))
+    org_in_site = bool(org_digits and (org_digits in compact_homepage_candidate or org_digits in compact_candidate or org_digits in page_orgs))
     strict_org_match = org_in_site and not has_conflicting_org
     is_norwegian_tld = candidate_host.endswith(".no")
     distinctive_core = [t for t in core if t not in GENERIC_BUSINESS_WORDS and len(t) >= 3]
@@ -458,10 +641,35 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     spelled_by_domain, rest_of_name = name_spelled_by_domain(profile.get("name"), re.sub(r"[^a-z0-9]", "", cand_domain_root))
     branch_registered_site = bool(spelled_by_domain and rest_of_name and all(token in _place_words(profile) for token in rest_of_name))
     chain_site_of_branch = False
+    # A hosting company's "under construction" page says nothing about who owns the domain.
+    placeholder_markers = (
+        "hosted by one.com", "powered by one.com", "website is under construction", "site is under construction",
+        "nettsiden er under konstruksjon", "siden er under konstruksjon", "nettstedet er under utvikling",
+        "siden er under utvikling", "under construction", "coming soon", "kommer snart", "default web site page",
+        "welcome to nginx", "apache2 default page", "this site can't be reached", "account suspended",
+        "denne siden er ikke publisert", "this site is not published", "website coming soon",
+    )
+    site_text_length = sum(len(str(part or "")) for part in [value.get("main_text_excerpt"), *[page.get("main_text_excerpt") for page in value.get("pages", [])]])
+    placeholder_page = site_text_length < 900 and not org_in_site and any(marker in normalized_raw for marker in placeholder_markers)
+    # Words that set this company apart inside a family of companies must be on the site (its
+    # domain, title or description), otherwise the site is the family's or the operating company's.
+    title_level_tokens = set(_tokens(" ".join(str(part or "") for part in [value.get("title"), value.get("description"), rendered.get("title"), *structured_names])))
+    qualifiers = [token for token in core if token in ENTITY_QUALIFIERS]
+    own_name_compact = _name_compact(profile.get("name"))
+    qualifier_missing = bool(
+        qualifiers
+        and len(core) > len(qualifiers)
+        and not (len(own_name_compact) >= 3 and own_name_compact in title_level)
+        and any(q not in domain_stem and q not in title_level_tokens for q in qualifiers)
+    )
+    # The register itself names this address as the company's website and its e-mail domain,
+    # yet the site prints another legal entity's number: a sister, parent or managing company's
+    # site. The registered address stands as a register fact; nothing on the site is attributed.
+    related_owner_site = bool(has_conflicting_org and not org_in_site and registry_domain_match and email_domain_match)
     if error_page:
         score = 0.1
         reasons.append("captured page is an error (404) page, not a company website")
-    elif any(marker in normalized_raw for marker in parked_markers):
+    elif any(marker in normalized_raw for marker in parked_markers) or placeholder_page:
         score = 0.1
         reasons.append("captured page is a parked, for-sale, or generic hosting placeholder")
     elif is_business_sports_club and "bedriftsidrett" not in normalized_candidate_text and "b i l" not in normalized_candidate_text:
@@ -470,10 +678,18 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif org_in_site and not has_conflicting_org:
         score = 1.0
         reasons.append("exact organisation number appears in site identity evidence")
-    elif has_conflicting_org and not org_in_site:
-        score = 0.2
-        reasons.append("captured page contains conflicting organisation number belonging to a different entity")
-    elif (registry_domain_match or registry_redirect_match) and email_domain_match and not has_conflicting_org:
+    elif has_conflicting_org and not org_in_site and not related_owner_site:
+        # A site that prints another legal entity's number and not this company's is not
+        # published as this company's; where the register links it, it is reported as ambiguous.
+        score = 0.6 if registry_linked else 0.2
+        if site_owner and site_owner.get("name"):
+            reasons.append(
+                f"the site identifies itself as {site_owner['name']} (organisation number {site_owner['organisation_number']}), "
+                "a different legal entity; this company's own number is not on it"
+            )
+        else:
+            reasons.append("captured page contains conflicting organisation number belonging to a different entity")
+    elif (registry_domain_match or registry_redirect_match) and email_domain_match and (not has_conflicting_org or related_owner_site):
         # Two independent official registry fields (website and e-mail) name this domain,
         # which the company itself registered; that holds even for a script-only homepage.
         score = 0.92
@@ -485,6 +701,18 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif not registry_linked and guessed_domain_unnamed:
         score = 0.85
         reasons.append("site reached through a shortened name does not name this specific company in its title or description")
+    elif not registry_linked and branch_registered_site:
+        # "Elektro Bodø AS" on elektro.no: the domain is the group's or chain's name and the rest
+        # of this company's name is a place. Without its own organisation number on the site,
+        # the site is the group's, not this company's.
+        score = 0.85
+        reasons.append("the domain names a group or chain this company is a local unit of, and the company's organisation number is not on the site")
+    elif not registry_linked and qualifier_missing:
+        score = 0.85
+        reasons.append(
+            f"the site carries the family name but not the word that sets this company apart ({', '.join(qualifiers)}); "
+            "it may be a sister or operating company's site"
+        )
     elif len(core) >= 2 and exact_homepage_name and name_link_ok:
         score = 0.95
         reasons.append("all normalized legal-name tokens appear together in homepage identity evidence")
@@ -593,7 +821,20 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
         if owner_site_reason:
             content_attributable = False
             reasons.append(f"content not attributed to this company: {owner_site_reason}")
+    if related_owner_site:
+        content_attributable = False
+        owner_label = f"{site_owner['name']} (organisation number {site_owner['organisation_number']})" if site_owner and site_owner.get("name") else "another legal entity"
+        reasons.append(f"content not attributed to this company: the site identifies itself as {owner_label}; this company's own number is not on it")
+    if content_attributable and qualifier_missing and not (org_digits and org_digits in compact_homepage_candidate):
+        # "X Holding AS" registers x.no, the operating company's site: the address is its
+        # registered website, but the news, jobs and profiles there are the operating company's.
+        content_attributable = False
+        reasons.append(
+            f"content not attributed to this company: the site does not carry the word that sets it apart ({', '.join(qualifiers)})"
+        )
     return {
+        "site_owner": site_owner,
+        "other_organisation_numbers": other_orgs[:6],
         "status": status,
         "score": score,
         "publishable": status == "exact",

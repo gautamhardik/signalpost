@@ -39,4 +39,4 @@ uv run pytest tests/ -q
 - **Outbound HTTP requests**: official registry calls plus at most 40 website requests per company (configurable)
 - **API Cost**: $0.00 (Pure deterministic discovery & open sector registries)
 - **Model Usage**: 0 token / 0 LLM cost for core identity resolution
-- **Runtime**: about 3.5 minutes per 100 companies on 12 workers (measured on a 100-company sample)
+- **Runtime**: about 5 minutes per 100 companies on 12 workers (4 min 32 s to 5 min 44 s on the 100-company sample; three 300-company runs took 14 to 29 minutes, depending on the network)

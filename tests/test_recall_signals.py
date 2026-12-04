@@ -566,6 +566,7 @@ def test_answer_profile_corporate_group_and_hiring_facts():
                 "status": "available",
                 "value": {"parent": "Nordic Holding AS", "subsidiaries_count": 4},
                 "source_url": "https://data.brreg.no/enhetsregisteret/api/konsernstruktur/912345678",
+                "retrieved_at": "2026-10-14T00:00:00Z",
                 "content_sha256": "c" * 64,
             },
             "jobs": {
@@ -577,6 +578,7 @@ def test_answer_profile_corporate_group_and_hiring_facts():
                     ]
                 },
                 "source_url": "https://nordictech.no/careers",
+                "retrieved_at": "2026-10-14T00:00:00Z",
                 "content_sha256": "d" * 64,
             }
         }

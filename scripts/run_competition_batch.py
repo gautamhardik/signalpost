@@ -46,6 +46,7 @@ from norway_company_agent.evidence import evidence, normalize_evidence_states, u
 from norway_company_agent.evidence_store import EvidenceStore, attach_observation_snapshots, snapshot_website_pages, strip_transient_bytes  # noqa: E402
 from norway_company_agent.external_footprint import aggregate_footprint, extract_profile_footprint_observations, publishable_observation  # noqa: E402
 from norway_company_agent.http import fetch_json  # noqa: E402
+from norway_company_agent import identity as identity_gate  # noqa: E402
 from norway_company_agent.identity import apply_website_identity_gate, assess_social_identity  # noqa: E402
 from norway_company_agent.official import fetch_official_modules, merge_live_registry  # noqa: E402
 from norway_company_agent.refresh import diff_profile  # noqa: E402
@@ -56,6 +57,30 @@ from norway_company_agent.website import fetch_website, normalize_homepage, norm
 
 DEFAULT_MODULES = "registry,accounting_obligation,registry_live,financials,roles,group,locations,website,external_footprint"
 NO_REQUESTS = {"requests": 0, "bytes": 0, "latencies_ms": []}
+
+
+_ORG_NAMES: dict[str, str | None] = {}
+_ORG_NAMES_LOCK = threading.Lock()
+
+
+def resolve_organisation_name(org: str) -> str | None:
+    """Legal name of another organisation number found on a candidate site, from
+    Enhetsregisteret (entities, then sub-units). None when the number is not registered;
+    raises when the register cannot be reached, so the caller treats the number as unknown."""
+    with _ORG_NAMES_LOCK:
+        if org in _ORG_NAMES:
+            return _ORG_NAMES[org]
+    name = None
+    for kind in ("enheter", "underenheter"):
+        result = fetch_json(f"https://data.brreg.no/enhetsregisteret/api/{kind}/{org}", timeout=10.0, attempts=2)
+        if result.status == 200 and isinstance(result.body, dict):
+            name = str(result.body.get("navn") or "") or None
+            break
+        if result.status not in (404, 410):
+            raise RuntimeError(result.error or "registry lookup failed")
+    with _ORG_NAMES_LOCK:
+        _ORG_NAMES[org] = name
+    return name
 
 
 def write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -122,6 +147,7 @@ def demote_unverified_website(record: dict) -> dict:
     strip_transient_bytes(record)
     score = float(assessment.get("score") or 0)
     source_type = record.get("source_type") or "company_website_candidate"
+    owner = assessment.get("site_owner") or {}
     return evidence(
         "website",
         "ambiguous" if score >= 0.6 else "not_available",
@@ -129,7 +155,11 @@ def demote_unverified_website(record: dict) -> dict:
         record.get("source_url") or "",
         value={"candidate_url": value.get("final_url") or record.get("source_url"), "identity_assessment": assessment},
         retrieved_at=record.get("retrieved_at"),
-        note="Candidate site could not be tied to this exact company; not published." if score >= 0.6 else "No verified company website identified among candidates; not published.",
+        note=(
+            f"The candidate site identifies itself as {owner['name']} (organisation number {owner['organisation_number']}), a different legal entity; not published as this company's website."
+            if owner.get("name") else
+            "Candidate site could not be tied to this exact company; not published." if score >= 0.6 else "No verified company website identified among candidates; not published."
+        ),
     )
 
 
@@ -200,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--budget", type=int, default=None, help="Optional run-wide ceiling on website and search requests")
     parser.add_argument("--search-endpoint", default=None, help="Optional SearXNG-compatible JSON search endpoint for website discovery")
     parser.add_argument("--modules", default=DEFAULT_MODULES)
+    parser.add_argument("--publish-search-profiles", action="store_true", help="Also publish social profiles known only from a search result (off by default: a search result is a lead, not evidence)")
     parser.add_argument("--no-viewer", action="store_true", help="Skip building the HTML viewer")
     parser.add_argument("--open", action="store_true", help="Open the viewer in the default browser when the run finishes")
     return parser
@@ -207,6 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    identity_gate.ORG_NAME_RESOLVER = resolve_organisation_name
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -225,9 +257,13 @@ def main() -> None:
     profiles, registry_metadata = load_profiles(args.bulk, orgs)
     annotations = {item["organisation_number"]: item for item in organisation_inputs}
     for profile in profiles:
-        for key in ("evaluation_split", "sample_slice"):
+        for key in ("evaluation_split", "sample_slice", "invalid_input"):
             if key in annotations[profile["organisation_number"]]:
                 profile[key] = annotations[profile["organisation_number"]][key]
+    input_report = {
+        "rows_without_organisation_number": sum(1 for item in organisation_inputs if item.get("invalid_input")),
+        "duplicate_rows_merged": sum(int(item.get("duplicate_rows") or 0) for item in organisation_inputs),
+    }
 
     requested_modules = [item.strip() for item in args.modules.split(",") if item.strip()]
     fetch_modules = set(requested_modules) - {"registry", "accounting_obligation", "website", "external_footprint"}
@@ -344,7 +380,9 @@ def main() -> None:
                             is_search_discovery=True,
                             context_snippet=context_text,
                         )
-                        if soc_assessment.get("publishable"):
+                        # A search result is a lead, not evidence: by default a profile is published
+                        # only when the company's verified website links to it.
+                        if args.publish_search_profiles and soc_assessment.get("publishable"):
                             if not any(s.get("platform") == platform for s in discovered_social):
                                 item_to_add = {
                                     **soc_assessment,
@@ -425,7 +463,7 @@ def main() -> None:
             registry_status = (profile["evidence"].get("registry") or {}).get("status")
             if registry_status != "available":
                 # Unknown or unreachable organisation number: report it, do not invent a profile.
-                state = "not_applicable" if registry_status == "not_available" else "failed"
+                state = "not_applicable" if registry_status in ("not_available", "not_applicable") else "failed"
                 for module in requested_modules:
                     profile["evidence"].setdefault(module, evidence(module, state, "official_registry", "https://data.brreg.no/enhetsregisteret/api/enheter/" + profile["organisation_number"], note="No registry entity to research"))
             else:
@@ -456,6 +494,11 @@ def main() -> None:
                     website_record = profile["evidence"].get("website") or {}
                     page_refs = snapshot_website_pages(store, website_record)
                     attach_observation_snapshots(observations, page_refs, (website_record.get("value") or {}).get("final_url"))
+                    for item in observations:
+                        # The content hash of an observation is the hash of the saved source it was
+                        # read from, never a hash made up from a label.
+                        if item.get("snapshot_sha256"):
+                            item["content_sha256"] = item["snapshot_sha256"]
                     summary = aggregate_footprint(observations)
                     summary["observations"] = [item for item in observations if publishable_observation(item)]
                     profile["evidence"]["external_footprint"] = evidence(
@@ -492,8 +535,35 @@ def main() -> None:
         state = {row["organisation_number"]: row for row in prior_rows if row["organisation_number"] in set(orgs) and profile_complete_for_modules(row, requested_modules) and not row.get("run_error")}
         resumed_profiles = len(state)
 
+    envelope_cache: dict[str, dict] = {}
+
+    def write_partial_envelopes() -> None:
+        """Keep one envelope per input on disk while the run is in progress: finished companies
+        with their result, the rest marked failed. A run that is stopped early (a time limit,
+        a crash) then still leaves a row for every supplied company."""
+        now = utc_now()
+        rows = []
+        for org in orgs:
+            if org in state:
+                if org not in envelope_cache:
+                    envelope_cache[org] = terminal_envelope(state[org], run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=now)
+                rows.append(envelope_cache[org])
+            else:
+                rows.append({
+                    "run_id": run_id,
+                    "organisation_number": org,
+                    "state": "failed",
+                    "error": "The run stopped before this company was researched",
+                    "started_at": started_at,
+                    "completed_at": now,
+                    "modules": {module: {"state": "failed", "retry_count": 0, "final_timestamp": now} for module in requested_modules},
+                    "profile": {"organisation_number": org},
+                })
+        write_jsonl(envelopes_path, rows)
+
     totals = {"web_requests": 0, "registry_requests": 0, "bytes": 0, "latencies_ms": []}
     pending = [profile for profile in profiles if profile["organisation_number"] not in state]
+    write_partial_envelopes()
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {pool.submit(enrich, profile): profile for profile in pending}
         for index, future in enumerate(as_completed(futures), 1):
@@ -511,6 +581,7 @@ def main() -> None:
             totals["latencies_ms"].extend(metric["latencies_ms"])
             if index % args.checkpoint_every == 0 or index == len(pending):
                 write_jsonl(profiles_path, [state[org] for org in orgs if org in state])
+                write_partial_envelopes()
                 print(f"[{index}/{len(pending)}] profiles checkpointed", file=sys.stderr)
 
     completed_at = utc_now()
@@ -534,6 +605,7 @@ def main() -> None:
         "resumed_profiles": resumed_profiles,
         "failed_companies": sum(1 for env in envelopes if env["state"] == "failed"),
         "modules": requested_modules,
+        "input": input_report,
         "registry": registry_metadata,
         "module_states": module_states,
         "coverage": {
@@ -556,9 +628,17 @@ def main() -> None:
             "p95_ms": latencies[int(len(latencies) * 0.95)] if latencies else 0,
         },
         "withheld_shared_items": shared_report,
-        "evidence_store": store.summary(),
+        "evidence_store": {**store.summary(), "root": "sources"},
         "validation": validation,
     }
+    # The report is published with the submission: keep machine-specific absolute paths out of it.
+    for key in ("db_path", "file_path"):
+        if registry_metadata.get(key):
+            located = Path(str(registry_metadata[key]))
+            try:
+                registry_metadata[key] = located.resolve().relative_to(ROOT).as_posix()
+            except ValueError:
+                registry_metadata[key] = located.name
     if not args.no_viewer:
         report["viewer"] = build_viewer(ordered, output_dir / "viewer", run_id=run_id).as_posix()
     report_path.parent.mkdir(parents=True, exist_ok=True)

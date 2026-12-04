@@ -329,3 +329,252 @@ Both commits were run on a fresh random 100-company sample (no overlap with any 
 
 ### Results (holdout sample, 100 unseen companies)
 100/100 envelopes, 0 failed companies, 20 verified websites, 65 published web facts, all judged correct on manual review except one borderline group job-board signal. Tests: 170 passed. Report in `submission/smoke-test-100/`.
+
+## Session 2026-12-04: Status review (no code changes)
+
+- **Intent:** review the competition context and the current state of the entry. Read-only session.
+- **Files changed:** `+ .serena/.gitignore`, `+ .serena/project.yml`, `+ .serena/project.local.yml`. These are local configuration files written by the Serena code-navigation tool when it attached to this folder; they are not part of the Signalpost agent and were not hand-edited. No source, test or submission file changed.
+- **State confirmed (source: `git status -sb`, `git log`):** branch `fix/final-review-precision` is clean against its remote and one commit (`0ef50f5`) ahead of `master`.
+- **Competition status:** closed 1 Dec 2026; the official result (rank 23/110, 53.91/100, scored commit `e723da13`) is final and is not affected by later commits.
+- **Open:** whether to commit or ignore `.serena/`; whether `fix/final-review-precision` should be merged into `master`.
+
+## Session 2026-12-04 (Part 2): Independent end-to-end audit of `0ef50f5` against the published rules
+
+Intent: check the pushed commit against every published rule and qualification criterion and estimate the score the official scorer would give. No source code was changed in this session.
+
+### Rules used (read from the live pages on 2026-12-04)
+- `https://builderr.ai/challenges/signalpost` (board unchanged: rank 23/110, 53.91/100).
+- `https://builderr.ai/starter-briefs/signalpost.md`, `https://builderr.ai/docs/signalpost-evaluation-harness.md`, `https://builderr.ai/starter-briefs/signalpost-sources.md`, `.../signalpost-agent-playbook.md`, `.../signalpost-learning-harness.md`.
+- Points that matter most for this audit: recall is measured on **external field families** only (website, company-owned profiles, hiring, dated activity); source policy says "Search results generate candidates; they are not claim evidence"; official-run checks include "Missing values are never silently converted to zero" and "No fabricated financial value".
+
+### Scoring formula (fitted to all 110 board rows; script output, this session)
+- Recall points = precision × min(40, 1.28 × recall%); the cap of 40 is reached at reported recall 31% (the 11th-best recall on the board).
+- Evidence points = 0.75 × recall points (ratio 0.745–0.753 on every row).
+- Synthesis took only a few values (5.76 ×33, 4.32 ×32, 0 ×40); UX was 0.0–1.6 for 108 of 110 entries (two entries got 4.2 and 4.4).
+- Checked-claim count for the scored run is about 550 on 500 companies: 84 wrong-company + 86 LinkedIn "jobs" = 170 wrong = 30.9%, matching the published 69.1% precision. [Inference from the published numbers.]
+
+### Clean-machine and contract checks (clean clone of `0ef50f5` from GitHub, Git LFS files left as pointers)
+| Check | Result | Source |
+|---|---|---|
+| `uv sync` then the one run command | works; identities resolved from the bundled universe file (archive SHA-256 matches the published `1c89710e…`) | `run-report.json` of the audit run |
+| Unit tests / adversarial identity script | 170 passed / all cases pass | `uv run pytest -q`, `scripts/test_adversarial_identity.py` |
+| 300 unseen random companies (seed 20261204, only organisation numbers supplied) | 300/300 envelopes, 0 failed, exit 0, 14 min 17 s on 12 workers | run log |
+| Input shapes | text list, JSON list, `{"organisation_numbers": []}`, JSONL all work; unregistered number returns `not_available` | manual runs |
+| Input robustness | **one malformed row, a duplicate row, a CSV header or a different key name aborts the whole run with no envelopes** | manual runs |
+| Rerun with `--previous` (10 companies) | no duplicate observation ids; 9/10 companies report 0 changes, 1 reports a website that only the second run reached | manual runs |
+| Rerun into the same folder | 10 envelopes, sources reused (73 reused, 34 written) | `run-report.json` |
+| Viewer | search, filters, compare, evidence inspector work at 1440 px and 375 px; no console errors | browser test |
+
+### Hand-check of every published web fact (300-company run, 236 facts: 69 websites, 53 social profiles, 112 news, 2 jobs)
+Method: each published website was fetched again independently and searched for organisation numbers; other organisation numbers were looked up in Enhetsregisteret; the rest were read by hand.
+
+| Verdict | Facts | Detail |
+|---|---|---|
+| Correct | 164 | 25 sites show the company's own organisation number; the others match name plus registered address, e-mail domain or unique legal name |
+| Wrong company | 22 | RAGAS AS → `ragas.io` (3); KAE INVEST AS → `kae-capital.com`, an Indian venture fund (12); HOUSE OF ELLIE AS → `houseofellie.com`, a bag brand (2); MUR I SØR EIENDOM AS → `murisor.no`, which shows MUR I SØR AS 986760830 (5) |
+| Other clear errors | 10 | ELDRIMNE AS: One.com "under construction" page published as verified website (1); template or lorem-ipsum posts published as news (LINDERUDVEIEN BOLIGSAMEIE 4, VÅR FRUE 2); news index pages (RESCANDI 2); careers information page published as a job (ELEKTRO BODØ 1) |
+| Group site not registered to the company | 9 | ELEKTRO BODØ AS → `elektro.no` (Elektrogruppen group site): website and 8 news |
+| Registry-listed site of a related entity | 20 | housing-cooperative managers (`vbbl.no`, `obf.no`, `bate.no`), `hoff-fysio.no`, `wiretech.no`, `meen.as`, `fondsforvaltning.no` (holding vs operating company, incl. 7 news and LinkedIn), `albinussen-reiser.no`, VPS group news (3) |
+| Not news (right company) | 11 | project-reference and product pages dated by page creation (EGERCONSULT 8, HUACA QUMIR 2), an about page (ALADDIN 1) |
+
+Precision implied: 86% if only clear errors count, about 76% if the group site and half of the debatable items count, 69% if all flagged items count. The 28 Nov self-check ("all correct except one borderline") is not reproduced on this sample.
+
+### Root causes found (not fixed in this session)
+- `identity.py` `assess_website_identity`: `clean_reg_street = re.sub(r"[,/].*$", "", registry_street)` turns any `c/o …` or `v/…` address into the single letter `c` or `v`, so `street_match` is true for almost any page. 43 of 300 sample companies have such an address. This produced RAGAS AS and ELDRIMNE AS.
+- Same function: `postcode_match` looks for the 4-digit postcode inside all digits of the page joined together, so it matches by chance. This produced KAE INVEST AS.
+- Same function: a sub-unit that only repeats the company name counts as "strong corroboration". This produced HOUSE OF ELLIE AS.
+- Conflicting organisation numbers are only searched on the homepage text; `murisor.no` shows the other company's number on a secondary page. "EIENDOM/HOLDING/INVEST" siblings share the stripped name with the operating company.
+- Parked-page markers do not include "Hosted By One.com / under construction".
+- Template-post filter does not cover Squarespace demo posts or lorem-ipsum posts; news index pages and project/product pages pass as articles.
+
+### Rule violations in the synthesis (300-company run, script counts)
+- 251 of 300 envelopes state "with 0 registered employees" where the register gives no employee count (`research.py:1049`, `emp_count = … or 0`). The published official-run check says missing values must never be converted to zero.
+- 56 of 300 `scale_assessment` texts and 44 of 300 executive summaries say annual accounts were not filed although the 2025 accounts are in the same profile (revenue line empty). Source: `research.py:879`, `:975`, `:1054`.
+- One fabricated SHA-256 (hash of a text label) in a "lookup failed" receipt; `retrieved_at` fallbacks to a fixed date exist in code but did not fire.
+
+### Same 300 companies on the scored commit `e723da13` (clean clone)
+| | `e723da13` (scored) | `0ef50f5` (current) |
+|---|---|---|
+| Envelopes / failed / run time | 300 / 0 / 17 min 27 s | 300 / 0 / 14 min 17 s |
+| Websites published | 84 | 69 |
+| Social profiles (companies) | 63 (38) | 53 (32) |
+| Jobs | 11 (8 are LinkedIn person or company pages) | 2 (both wrong) |
+| News items (companies) | 129 (24) | 112 (22) |
+| Total web facts | 287 | 236 |
+| Clear errors (hand-check) | 67 | 32 |
+| of which wrong company | 49 | 22 |
+
+- Facts only the scored commit published: 52, across 20 companies. About 38 were wrong and are correctly gone (HYDRO AS → `hydro.com`, AKSEN B AS → `aksen.no`, SAFTEN AS → `saften.com`, six LinkedIn personal profiles as jobs, and others).
+- Correct facts the current commit lost: TS AFRO AS → `tsafro.com` (site says "Markveien 32, Oslo", register says "Markveien 32A"; website, Facebook, 8 news) and GARTNER CONSULT AS → `gartnerconsult.com`. Four more are unverifiable.
+- Correct coverage of the current commit relative to the scored commit: websites ≈ 0.95, social ≈ 0.93 (companies), news ≈ 0.95 (companies) / 0.91 (items); real job postings: none in either run.
+- Keyless search from this machine: DuckDuckGo Lite returns nothing and the Bing RSS fallback returns unrelated results (probe output this session), so no search-found profile was published locally. On a machine where search works, `run_competition_batch.py` still publishes social profiles on the strength of a search-result snippet, which the source policy does not allow as claim evidence. [Not exercised in this run.]
+
+### Predicted official score for `0ef50f5` (estimate, not an official result)
+Calibration: the same hand-check applied to the scored commit gives 77% precision counting clear errors only; the official 69.1% is reproduced when 47% of the debatable items are also counted as wrong. Excluding LinkedIn job links (2.8% of claims here, 15.6% in the official run), the official wrong rate (18.1%) matches the clear-error rate here (17.6–21.1%).
+
+| Part | Scored commit (official) | Current commit (predicted) | Basis |
+|---|---|---|---|
+| Precision | 69.1% | about 84% (range 76–88%) | hand-check above |
+| Recall | 35% | about 32–33% (range 29–35%) | 35% × ≈0.94 |
+| Wrong-company facts on 500 companies | 84 | about 35–40 | 22 on 300 here |
+| Recall points /50 | 27.65 | 33.6 (29–35) | precision × min(40, 1.28 × recall%) |
+| Evidence points /30 | 20.74 | 25.2 (22–26) | 0.75 × recall points |
+| Synthesis /12 | 4.32 | 4.32–5.76 | board tiers; not regraded in the last round |
+| UX /8 | 1.20 | 1.0–1.6 | board range for 108 of 110 entries |
+| **Total /100** | **53.91** | **about 64 (range 57–69)** | |
+
+Qualification (needs all four): score ≥ 65 borderline; recall ≥ 50% no (best entry on the board reached 39%); precision ≥ 95% no; no wrong-company fact no. Entries closed on 22 Nov 2026, so this cannot change the published result.
+
+### Other findings
+- `submission/smoke-test-100/run-report.json` (tracked, public) contains two local machine paths (`db_path`, `evidence_store.root`).
+- README says `start.bat` runs the 10-company sample first; the file only serves `ui/` on port 8000. README links a `LICENSE` file that is not in the repository. README says "up to 3 candidate domains"; the code fetches 6–10.
+- Envelopes are written only when the whole batch has finished; a run stopped by a time limit leaves profiles but no envelopes.
+- The viewer lists the company with the most evidence first; in this run that is KAE INVEST AS, a wrong match.
+- The tests (170 passed) and `scripts/test_adversarial_identity.py` (all pass) did not detect any of the above.
+
+### Dead end and rule
+- The 28 Nov check judged facts mainly from the agent's own identity evidence and found "all correct except one borderline" on 100 companies. Re-fetching each site independently and looking up every other organisation number shown on it found 4 wrong-company matches in 300. Rule: a precision check must not reuse the agent's own evidence; re-fetch the site, read which legal entity it names, and compare organisation numbers.
+
+### Files (not tracked; `out/` is git-ignored)
+`out/audit-2026-12-04/`: `sample300.jsonl`, `head_published_web_facts.txt`, `head_labels.json` (verdict per fact), `verify_sites.json`, `scored_vs_head_diff.txt`, `head_0ef50f5/` and `scored_e723da1/` (profiles and run reports), `scripts/` (sampling, fact listing, site verification, diff, integrity, tally, board fit).
+
+### Next steps (as listed on 4 Dec before the fixes in Part 3 below)
+1. Fix the four identity defects listed under root causes and add each failing company as a regression test.
+2. Remove the missing-to-zero employee text and the false "accounts not filed" text.
+3. Extend the parked-page, template-post and index-page filters; stop publishing careers pages as jobs.
+4. Decide whether registry-listed sites of managers, parents and sister companies are published as the company's website or only as a labelled relationship.
+5. Replace the two local paths in the tracked smoke-test report; fix the README statements.
+6. Re-measure on a new unseen sample with the independent method above.
+
+## Session 2026-12-04 (Part 3): Fixes for the audit findings (uncommitted working tree on `fix/final-review-precision`)
+
+Intent: remove every defect found in Part 2 and re-measure on companies the agent has not seen. The competition is closed (entries 22 Nov, challenge 1 Dec 2026); these changes cannot alter the published result.
+
+### Changes
+| File | Change |
+|---|---|
+| `~ src/norway_company_agent/identity.py` | Street match uses the street itself (`_street_patterns`): a `c/o` or `v/` name is never matched, a house-number letter is optional, the number is not. Postcode counts only when written next to its place (`_postcode_in_text`). A sub-unit corroborates only with its own address on the site. Organisation numbers are read where a page writes them as such (`organisation_numbers_in_text`), from every crawled page. Another entity's number without the company's own blocks the site; with `ORG_NAME_RESOLVER` set, the entity named in the site title decides and is recorded as `site_owner`. Registry-listed sites of another entity score 0.6 (reported `ambiguous`). New rejections: group or chain domain guessed for a local unit; family-name site without the ownership word (`ENTITY_QUALIFIERS`: eiendom, holding, invest, kapital, property …); hosting placeholder pages. Registry-listed site without the ownership word keeps the website but attributes no content. |
+| `~ src/norway_company_agent/website.py` | `_page_signals` stores `organisation_numbers` read from the full text of each page. |
+| `~ scripts/run_competition_batch.py` | Cached Enhetsregisteret name lookup for other organisation numbers; `ambiguous` note names the owning entity; observation `content_sha256` is the hash of the saved source; search-found social profiles are no longer published unless `--publish-search-profiles`; an envelope for every input is on disk from the start and at each checkpoint; input report (`rows_without_organisation_number`, `duplicate_rows_merged`) in `run-report.json`. |
+| `~ src/norway_company_agent/batch.py` | Input reader never raises: rows without a nine-digit number get a `not_applicable` result, duplicates are merged, a header line is skipped, CSV rows and other key names (`orgnr`, `organisasjonsnummer` …) and wrapped JSON lists are read. |
+| `~ src/norway_company_agent/activity.py` | Not news: index pages under other names (`/tidligere-nyheter`, `/pressemelding-2026`, "Pressemeldinger"), pages whose address says sample/example, lorem-ipsum text, known template demo posts. |
+| `~ src/norway_company_agent/jobs.py` | Not a job: careers pages addressed to a group ("Studenter og nyutdannede", "Åpen søknad"); a link labelled with the company's own name. |
+| `~ src/norway_company_agent/research.py` | No employee count is written as "no employee count in the register", never 0. Filed accounts without a revenue line are summarised with their net result, assets and equity, never "not filed". All invented fallback hashes and the fixed fallback date are removed; receipts without real source, time and hash are dropped. `revenue_nok` is filled only for NOK accounts. |
+| `+ tests/test_independent_audit.py` | 31 regression tests, one per audit case. |
+| `~ tests/test_audit_vulnerabilities.py`, `~ tests/test_recall_signals.py` | Wording and fixture updates that follow from the changes above. |
+
+### Checks so far
+- `uv run pytest -q`: 201 passed (170 earlier + 31 new). `scripts/test_adversarial_identity.py`: all cases pass.
+- Replaying the new gate on the 69 websites the audit run published (saved page excerpts only): all 4 wrong-company sites, the placeholder and the group site are rejected.
+- Messy input files (`out/audit-2026-12-04/inputs/`): every row gets a result; validation passes.
+
+### Re-run of the 300 audit companies with the fixes (`out/audit-2026-12-04/fixed_dev/`, now a development sample)
+| | Audited commit `0ef50f5` | With fixes |
+|---|---|---|
+| Envelopes / failed / time | 300 / 0 / 14 min 17 s | 300 / 0 / 13 min 32 s |
+| Websites / social profiles / news / jobs | 69 / 53 / 112 / 2 | 62 / 45 / 90 / 0 |
+| Wrong-company facts (the 4 audited companies) | 22 | 0 |
+| Placeholder page, template posts, index pages, careers page | 10 | 1 left (one VÅR FRUE post) |
+| "0 registered employees" statements | 251 | 0 |
+| False "accounts not filed" statements | 56 | 0 |
+| Receipts or observations with a hash that is not a saved source | 233 | 0 |
+
+- Gained: TS AFRO AS (`tsafro.com`, 10 facts) through the house-number rule; VOL DE NUIT AS (`voldenuit.no`, 2 facts); KINGSPA AS now verified by its own organisation number.
+- Lost: REAL EIENDOMSSERVICE AS (site shows a different town from the registered address; reported `ambiguous`).
+- Source: `out/audit-2026-12-04/head_vs_fixed_dev.txt`, `scripts/integrity.py` output.
+
+### Decision: register-listed sites that belong to a related entity
+- The official count of wrong-company facts for `e723da13` was 84 on 500 companies. The hand-check of the same commit on 300 companies found 49 clear wrong-company facts (82 per 500) when register-listed sites of managers, parents and sister companies are **not** counted. Counting them would give about 115 per 500. [Inference: the official check accepts a website that the register itself lists.]
+- Rule adopted: a site named by both the register's website field and its e-mail domain stays published as the registered website even when it prints another entity's organisation number; the owner is looked up and named, and none of the site's profiles, news or jobs are attributed. With only one register link, or none, such a site is `ambiguous` (score 0.6) or rejected.
+- Follow-up fixes after the re-run: organisation numbers written as "Organization number", "VAT no", "Company reg. no" are now read; the terms/privacy page is crawled before a second about page (`LINK_CATEGORIES` in `website.py`). Tests: 202 passed.
+
+### Client identification string (2026-12-04)
+- `~ src/norway_company_agent/http.py`: the registry client sent `builderr-signalpost-poc/0.1 (+https://builderr.ai)`, which presents the agent as Builderr's own tool. Changed to `signalpost-research/0.3`, the same string `discovery.py` already uses. Takes effect on the next run; the sample B run in progress started before this edit.
+
+### Never-seen sample B (300 companies, seed 41226) with the fixes: `out/audit-2026-12-04/fixed_B/`
+Source: `fixed_B.log`, `scripts/integrity.py`, `scripts/facts2.py`, `scripts/verify_sites.py` (independent re-fetch, output `verify_fixed_B.txt/.json`), `fixed_B_web_only.txt` (every web fact, hand-checked), Enhetsregisteret lookups via `scripts/brreg.py`.
+
+| Measure | Value |
+|---|---|
+| Envelopes / failed / time | 300 / 1 / 28 min 46 s (the dev run took 13 min 32 s; network speed differed, cause not investigated) |
+| Websites / social profiles / news / job postings / hiring signals | 39 / 28 / 52 / 3 / 2 = 124 web facts on 39 companies |
+| Independent re-fetch of the 39 sites | own organisation number on site 15, no number 19, another number 4 (+1 own with a second number), 1 timeout |
+| Wrong-company facts found by hand check | 0 |
+| Clear errors found | 2: BRAIVE AS job "Career site by Teamtailor" (the recruiting system's advert) and its hiring signal pointing at the employee log-in |
+| Register-listed related-entity sites, published as website only, content not attributed | 7 (bate.no ×2, usbl.no, enqvist.no, tkeiendom.no, onyxeiendom.no, artisti.no); plus finnmarkkraft.no for ARCTIC WIND AS through its registered e-mail domain and address |
+| Doubtful as "news" (how-to or product articles on the company's own blog) | 13 (spileveggen.no 8, logisnext.no/blogg 4, proffhosting.no 1) |
+| Group/parent sites | honeywell.com for HONEYWELL AS (global site and global social profiles) |
+| Real job postings | 2 (STADT AS, arbeidsplassen.nav.no ads linked from its careers page) |
+
+Precision on the 124 web facts by strictness: 122/124 = 98% if only clear errors count; (124-2-13)/124 = 88% if blog how-to articles are not accepted as news; about 80% if register-listed related sites and the Honeywell group facts are also rejected. [These are my own labels, not Builderr's.]
+
+Checked and found correct: HEMSEDAL ENERGI EIGEDOM AS on hemsedal-energi.no (the site shows only this company's number 933323846 on every page); FOSNA VVS AS on fosnavvs.no (own number on site; the page title is a leftover template title).
+
+Problems found on B and fixed afterwards (not yet re-measured on a full run):
+| Problem | Cause | Fix |
+|---|---|---|
+| 934924436 failed with `RemoteDisconnected` | `fetch_json` retried only `URLError`; a connection closed by the server is raised outside it | `~ http.py` also retries `http.client.HTTPException` and `OSError`; test added |
+| "Career site by Teamtailor" published as a job; employee log-in published as job board | provider advert link and `/dashboard` link on a recruiter domain passed the filters | `~ jobs.py` `STAFF_PATH`, `PROVIDER_ADVERT_TITLE`, "poweredby" query and provider front page rejected; test added |
+| Summary said "Its registered website (finnmarkkraft.no)" although the register lists no website for ARCTIC WIND AS | fixed wording | `~ research.py` wording now depends on whether the register website, the register e-mail domain, or neither points to the site |
+
+Tests after these fixes: 204 passed (`uv run pytest -q`).
+
+- Started the final-code run on holdout sample C (`out/audit-2026-12-04/sampleC300.jsonl` → `fixed_C/`, log `fixed_C.log`) after the three post-B fixes.
+
+### Holdout sample C (300 never-seen companies) with the final code: `out/audit-2026-12-04/fixed_C/`
+Source: `fixed_C.log`, `scripts/integrity.py`, `scripts/facts2.py`, `verify_fixed_C.txt/.json`, `fixed_C_web_only.txt` (hand-checked).
+
+| Measure | Value |
+|---|---|
+| Envelopes / failed / time | 300 / 0 / 24 min 18 s |
+| Websites / social profiles / news / job postings | 41 / 32 / 57 / 0 = 130 web facts on 41 companies |
+| Independent re-fetch of the 41 sites | own organisation number on site 15, no number 26, only another number 0 |
+| Wrong-company facts found by hand check | 0 |
+| Clear errors found | 0 |
+| Register-listed related-entity site (website only, content not attributed) | 1 (lmtvoss.no for VOSSASTEIN AS) |
+| Doubtful as "news" (evergreen articles on the company's own blog) | about 8 (helsefabrikken.no 2, pippei.no FAQ 1, fabnite.com 2, birk.as "fagstoff" 3) |
+| Missed | peergynt.no has a "stilling ledig" page; no posting was extracted |
+
+Precision on the 130 web facts: 100% counting clear errors only; about 93% if evergreen blog articles are rejected as news. [My labels, not Builderr's.]
+No code change followed this run, so C stands as the measurement of the final code.
+
+### Smoke test re-run (100 companies) and one more job defect
+- First re-run with the final code: `out/smoke-test-100/` (100/100 envelopes, 0 failed, 5 min 44 s; `run-report.json` holds no local paths).
+- Hand check found 13 "job openings" for BERGEN NÆRINGSRÅD (961744776): finn.no ads linked from its news article `/aktuelt/artikkel/flere-ledige-trainee-stillinger`. The article lists trainee jobs; the employer of each ad is not established from that page, and they are probably members' jobs [UNVERIFIED, the finn.no ads were not opened].
+- Cause: any applicant-tracking link on a verified site counted as the site owner's job, including ads on portals shared by all employers.
+- Fix: `~ jobs.py` `SHARED_PORTAL_DOMAINS`, `ARTICLE_SEGMENTS`, `portal_link_is_own_vacancy()`; a portal ad (finn.no, nav.no, linkedin.com, jobbnorge.no, indeed.com, karrierestart.no) counts only when linked from a careers page, never from an article page. Applied to job records, the hiring signal and `is_publishable_job`. Test added; 205 passed.
+- Rule: a link from a verified site proves who published the link, not who the linked ad belongs to.
+
+### Sister-company site found in the smoke test (2026-12-04)
+- Second smoke re-run `out/smoke-test-100b/` (100/100, 0 failed, 4 min 32 s): the 13 Bergen Næringsråd portal ads are gone. Independent re-fetch (`verify_smoke.json`): 6 sites show the company's own number, 12 none, 1 another number.
+- That one: WEGGERSEN AS (988925128, property letting) was given `optiker.weggersen.no`, whose only number is 947575112 = Optiker Trond Weggersen AS, same address (Enhetsregisteret lookup). Its 2 social profiles and 3 news items were attributed to the wrong company (6 facts).
+- Cause: the rule "own name in the site title means the other number is a partner" also fired when the other company's name contains this company's whole name.
+- Fix: `~ identity.py` `_name_words()` and `family_other`: when the only organisation number on a site belongs to a company whose name contains every word of this company's name plus more, the site is that company's. Test added; 206 passed; `scripts/test_adversarial_identity.py` 10 PASS.
+- Replay of the changed gate on the saved profiles of all four runs (`scripts/replay_gate.py`, no new crawling): dev 62 kept / 0 dropped, B 39 / 0, C 41 / 0, smoke 18 kept / 1 dropped (Weggersen). No other site changes.
+- Rule: a shared family or brand name in the title does not outweigh the only organisation number printed on the site.
+
+### Final state of this session (2026-12-04)
+- Third smoke run with the final code: `out/smoke-test-100c/` (100/100 envelopes, 0 failed, 5 min 40 s; websites 18, social profiles 14, news 26, jobs 0; 338/338 observations with a stored source snapshot). Its `run-report.json` replaced `submission/smoke-test-100/run-report.json` (no local paths; evidence root `sources`). `ui/index.html` and `ui/companies.json` now hold this same 100-company run (the runner mirrors the last run into `ui/`).
+- `~ submission/RUN.md`: runtime line changed from "about 3.5 minutes per 100" to the times measured today.
+- Tests: 206 passed (`uv run pytest -q`).
+
+Summary of measurements with my own labels (not Builderr's):
+| Run | Companies | Web facts | Wrong-company | Other clear errors | Notes |
+|---|---|---|---|---|---|
+| Audited commit `0ef50f5`, dev sample | 300 | 236 | 22 | 10 | precision 86% / 78% / 70% by strictness |
+| Fixed, dev sample (seen during fixing) | 300 | 197 | 0 | 1 template post | |
+| Fixed, sample B (never seen) | 300 | 124 | 0 | 2 (fixed after) | |
+| Final code, sample C (holdout) | 300 | 130 | 0 | 0 | about 8 evergreen blog articles counted as news |
+| Final code, smoke 100 | 100 | 58 | 0 after fix (6 before) | 0 after fix (13 portal ads before) | |
+
+Score estimate for the final code with the formula fitted to the published board (`scripts/fit_board.py`) [UNVERIFIED: the board is closed and Builderr's pool is not available]:
+- Precision: 95–100% on B, C and smoke if blog articles and register-listed related sites are accepted; about 88–93% if evergreen blog articles are rejected as news. Smoke and B each exposed a defect class that the earlier samples did not, so further unseen classes on Builderr's 500 companies are likely; a realistic range is 90–97%.
+- Recall: not measurable locally. The fixes removed wrong facts and added none, so recall is expected at or slightly under the audited commit's estimate (about 30–33% against Builderr's pool, where the best published entry had 39%). The 50% qualification threshold is not reached by any published entry and is not reached here.
+- Total: recall points = precision × min(40, 1.28 × recall%) ≈ 0.93 × 40 ≈ 37; evidence ≈ 0.75 × 37 ≈ 28; synthesis 4.3–5.8; UX 0–1.6 → about 70–72 if recall stays ≥ 31%, about 64–68 if it falls to 28–30%.
+
+Open items:
+- Job postings: only STADT AS (2 nav.no ads) in 1,000 companies; own-domain careers pages such as careers.braive.com and peergynt.no/om-oss/stilling-ledig are not parsed into postings.
+- Recall against Builderr's pool is unknown; discovery by search still depends on keyless endpoints that fail locally.
+- Nothing is committed. Six pushed commits (`0ef50f5`, `d6b29dc`, `cc32f77`, `6771c30`, `9ba74f2`, `fc6a20c`) carry an assistant co-author trailer in their messages; removing it needs a history rewrite and force-push, which is the owner's decision.
+- `LICENSE` names "The Signalpost authors"; the owner may want their own name. `.serena/` is an untracked tool folder; add it to `.gitignore` or delete it.
+- The competition closed on 2026-12-01; the published score (53.91, rank 23) does not change with these fixes.

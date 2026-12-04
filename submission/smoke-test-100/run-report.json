@@ -1,7 +1,7 @@
 {
-  "run_id": "run-20261128T113055Z",
-  "started_at": "2026-11-28T11:30:55.392022Z",
-  "completed_at": "2026-11-28T11:37:28.248277Z",
+  "run_id": "run-20261204T092949Z",
+  "started_at": "2026-12-04T09:29:49.063846Z",
+  "completed_at": "2026-12-04T09:35:26.464029Z",
   "input_count": 100,
   "emitted_envelopes": 100,
   "resumed_profiles": 0,
@@ -17,15 +17,18 @@
     "website",
     "external_footprint"
   ],
+  "input": {
+    "rows_without_organisation_number": 0,
+    "duplicate_rows_merged": 0
+  },
   "registry": {
     "requested": 100,
-    "identity_store": "sqlite_index",
-    "db_path": "C:\\Users\\hiten\\Downloads\\signalpost\\data\\company_universe_411k.db",
-    "registry_snapshot_sha256": "5604d3b41f38056d34e6bf82be54e017d990da34cbda5ee9112e6ecd020ec981",
-    "registry_rows_scanned": 100,
+    "identity_store": "hybrid",
+    "primary_resolved": 100,
     "selected": 100,
     "snapshot_resolved": 100,
-    "live_resolved": 0
+    "live_resolved": 0,
+    "invalid_inputs": 0
   },
   "module_states": {
     "registry": {
@@ -52,41 +55,42 @@
       "available": 100
     },
     "website": {
-      "available": 20,
-      "not_available": 80
+      "available": 18,
+      "not_available": 81,
+      "ambiguous": 1
     },
     "external_footprint": {
       "available": 100
     }
   },
   "coverage": {
-    "verified_websites": 20,
-    "companies_with_social_profiles": 8,
+    "verified_websites": 18,
+    "companies_with_social_profiles": 7,
     "companies_with_job_postings": 0,
     "job_postings": 0,
-    "companies_with_job_board_link": 1,
-    "companies_with_hiring_signal": 1,
-    "companies_with_dated_news": 7,
-    "dated_news_items": 29,
-    "observations_with_source_snapshot": 345,
-    "observations_total": 345
+    "companies_with_job_board_link": 0,
+    "companies_with_hiring_signal": 0,
+    "companies_with_dated_news": 5,
+    "dated_news_items": 26,
+    "observations_with_source_snapshot": 338,
+    "observations_total": 338
   },
   "operations": {
-    "web_requests": 1051,
+    "web_requests": 1123,
     "registry_requests": 500,
-    "bytes": 24849845,
+    "bytes": 25239037,
     "web_requests_per_company_cap": 40,
     "web_request_ceiling": null,
-    "p50_ms": 1312,
-    "p95_ms": 3282
+    "p50_ms": 1079,
+    "p95_ms": 4688
   },
   "withheld_shared_items": {
     "shared_items": 0,
     "companies_affected": 0
   },
   "evidence_store": {
-    "root": "C:/Users/hiten/AppData/Local/Temp/claude/1d32d48442c06b78/0645f493-de35-4679-b16f-bef4f7494012/scratchpad/audit/holdout2/sources",
-    "written": 597,
+    "root": "sources",
+    "written": 587,
     "reused": 0
   },
   "validation": {
@@ -99,5 +103,6 @@
       "zero_silent_drops": true
     },
     "invalid_states": []
-  }
+  },
+  "viewer": "out/smoke-test-100c/viewer/index.html"
 }

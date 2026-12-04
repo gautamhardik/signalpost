@@ -15,6 +15,7 @@ Signalpost operates strictly under legal and responsible discovery practices:
 - **Tier 1: Official Registries**: Brønnøysundregistrene (Enhetsregisteret, Regnskapsregisteret, Underenheter, Roller). Open public sector data (NLOD).
 - **Tier 2: Primary Company Properties**: The verified company website, read page by page and through its own sitemap and RSS/Atom feed.
 - **Tier 3: Signals from the Verified Site**: Individual dated articles, individual job postings, the link from the company's site into its own job board on an applicant-tracking system, and social profiles the site links to. A careers or news index page by itself is never published as a fact, and a news publisher's editorial articles are not treated as news about the company.
+- **Search**: Search results only suggest candidate addresses. A candidate is fetched and must pass the identity gate before anything is published; a search result is never the evidence for a published fact.
 - **Tier 4: Abstention**: When identity cannot be established, the result is `ambiguous` or `not_available`, with the reason, and nothing is inferred in its place.
 
 ## 3. Facts and Inference

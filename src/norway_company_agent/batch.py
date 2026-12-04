@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -14,32 +15,82 @@ from .sampling import iter_bulk
 TERMINAL_STATES = set(PUBLISHED_STATES)
 
 
+ORGANISATION_KEYS = (
+    "organisation_number", "organization_number", "organisasjonsnummer", "organisationNumber", "organizationNumber",
+    "orgnr", "org_nr", "orgNr", "org_number", "orgNumber", "org", "company_number", "companyNumber", "id",
+)
+LIST_KEYS = ("organisation_numbers", "organization_numbers", "organisations", "organizations", "companies", "items", "data", "batch")
+_NINE_DIGITS = re.compile(r"(?<!\d)(\d{3})[ \u00a0.]?(\d{3})[ \u00a0.]?(\d{3})(?!\d)")
+_HEADER_LINE = re.compile(r"^[^\d]*$")
+
+
+def _organisation_number(value: Any) -> str | None:
+    """The nine-digit organisation number in one input row, or None when the row has none."""
+    if isinstance(value, dict):
+        for key in ORGANISATION_KEYS:
+            if value.get(key) is not None:
+                return _organisation_number(value[key])
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(int(value))
+    text = str(value or "").strip()
+    match = _NINE_DIGITS.search(text)
+    return "".join(match.groups()) if match else None
+
+
 def read_organisation_inputs(path: str | Path) -> list[dict[str, Any]]:
+    """Read the supplied batch: a JSON list, a JSON object holding a list, JSONL rows, CSV
+    rows or one organisation number per line.
+
+    Never raises for a bad row. A row without a nine-digit organisation number comes back
+    marked ``invalid_input`` so it still gets a result; a repeated number is kept once and
+    counted in ``duplicate_of``; a header line is skipped.
+    """
     source = Path(path)
-    text = source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8-sig")
     values: list[Any]
-    if source.suffix == ".json":
-        body = json.loads(text)
-        values = body if isinstance(body, list) else body.get("organisation_numbers", [])
-    elif source.suffix == ".jsonl":
-        values = [json.loads(line) for line in text.splitlines() if line.strip()]
+    stripped = text.lstrip()
+    if source.suffix.lower() == ".json" or stripped[:1] == "[":
+        try:
+            body = json.loads(text)
+        except json.JSONDecodeError:
+            body = None
+        if isinstance(body, dict):
+            body = next((body[key] for key in LIST_KEYS if isinstance(body.get(key), list)), [body])
+        values = body if isinstance(body, list) else [line for line in text.splitlines() if line.strip()]
     else:
-        values = [line.strip() for line in text.splitlines() if line.strip()]
-    records = []
-    for value in values:
-        org = value.get("organisation_number") if isinstance(value, dict) else value
-        org = "".join(character for character in str(org or "") if character.isdigit())
-        if len(org) != 9:
-            raise ValueError(f"Invalid Norwegian organisation number: {value!r}")
-        record = {"organisation_number": org}
+        values = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line[:1] == "{":
+                try:
+                    values.append(json.loads(line))
+                    continue
+                except json.JSONDecodeError:
+                    pass
+            values.append(line)
+    records: list[dict[str, Any]] = []
+    seen: dict[str, dict[str, Any]] = {}
+    for index, value in enumerate(values):
+        org = _organisation_number(value)
+        if org is None:
+            if index == 0 and isinstance(value, str) and _HEADER_LINE.match(value):
+                continue  # a header line such as "organisation_number"
+            raw = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+            records.append({"organisation_number": f"invalid-input-{index + 1}", "invalid_input": raw[:200]})
+            continue
+        if org in seen:
+            seen[org]["duplicate_rows"] = seen[org].get("duplicate_rows", 0) + 1
+            continue
+        record: dict[str, Any] = {"organisation_number": org}
         if isinstance(value, dict):
             for key in ("evaluation_split", "sample_slice"):
                 if value.get(key) is not None:
                     record[key] = value[key]
+        seen[org] = record
         records.append(record)
-    orgs = [record["organisation_number"] for record in records]
-    if len(orgs) != len(set(orgs)):
-        raise ValueError("Organisation-number input contains duplicates")
     return records
 
 
@@ -146,6 +197,8 @@ def terminal_envelope(
         entity_state = "failed"
     elif registry_state == "not_available":
         entity_state = "not_available"  # organisation number not registered
+    elif registry_state == "not_applicable":
+        entity_state = "not_applicable"  # the input row held no organisation number
     else:
         entity_state = "available"
 
@@ -237,16 +290,27 @@ def load_profiles(bulk_path: str | Path | None, organisation_numbers: Iterable[s
 
     Never raises for an unknown company: each input gets exactly one profile.
     """
-    requested = list(organisation_numbers)
-    metadata: dict[str, Any] = {"requested": len(requested)}
-    found: dict[str, dict[str, Any]] = {}
+    everything = list(organisation_numbers)
+    # Rows that carried no organisation number get a result that says so; they are never looked up.
+    invalid = [org for org in everything if not (len(org) == 9 and org.isdigit())]
+    requested = [org for org in everything if org not in set(invalid)]
+    metadata: dict[str, Any] = {"requested": len(everything)}
+    found: dict[str, dict[str, Any]] = {
+        org: {
+            "organisation_number": org,
+            "name": None,
+            "website": None,
+            "evidence": {"registry": evidence("registry", "not_applicable", "signalpost_runner", "", note="The input row holds no nine-digit Norwegian organisation number")},
+        }
+        for org in invalid
+    }
     try:
         if bulk_path:
             profiles, snapshot_meta = profiles_from_bulk(bulk_path, requested)
         else:
             from .identity_store import get_default_identity_store
             profiles, snapshot_meta = get_default_identity_store().get_batch(requested)
-        found = {profile["organisation_number"]: profile for profile in profiles}
+        found.update({profile["organisation_number"]: profile for profile in profiles})
         metadata.update(snapshot_meta)
     except Exception as exc:  # snapshot missing, LFS pointer, or some orgs absent
         metadata["snapshot_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -270,5 +334,6 @@ def load_profiles(bulk_path: str | Path | None, organisation_numbers: Iterable[s
         found[org] = profile_from_live_registry(org)
     metadata["snapshot_resolved"] = len(requested) - len(live)
     metadata["live_resolved"] = len(live)
+    metadata["invalid_inputs"] = len(invalid)
     metadata["selected"] = len(found)
-    return [found[org] for org in requested], metadata
+    return [found[org] for org in everything], metadata

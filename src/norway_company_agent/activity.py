@@ -89,6 +89,26 @@ def has_path_word(path: str, pattern: re.Pattern[str] = ARTICLE_PATH_WORD) -> bo
     return any(pattern.search(segment) for segment in path.casefold().split("/") if segment)
 
 
+# A listing of news under another name ("/tidligere-nyheter", "/pressemelding-2026",
+# "Pressemeldinger", "Nyheter 2025"): an index page, never one article.
+INDEX_SEGMENT = re.compile(
+    r"^(?:(?:tidligere|alle|siste|flere|eldre|arkiv|older|all|latest|more)-)?"
+    r"(?:nyheter|nyhet|nytt|pressemelding(?:er)?|presse|news|aktuelt|nyhetsarkiv|blogg?|artikler)(?:-(?:arkiv|archive|20\d{2}))?$"
+)
+INDEX_TITLE = re.compile(
+    r"^(?:(?:tidligere|alle|siste|flere|eldre|older|all|latest|more)\s+)?"
+    r"(?:nyheter|nyhetsarkiv|pressemeldinger|pressemelding|presse|news|aktuelt|blogg?|artikler|siste nytt)(?:\s+(?:arkiv|archive|20\d{2}))?$",
+    re.IGNORECASE,
+)
+# The last path segment says the page is a sample ("/intranett-eksempel/", "/sample-post/").
+SAMPLE_SEGMENT = re.compile(r"(?:^|[-_])(?:eksempel|eksempelside|example|sample|demo|dummy|lorem|test)(?:[-_]|$)")
+# Demonstration posts that ship with website-builder templates and are often left online.
+TEMPLATE_POST_TITLE = re.compile(
+    r"^(?:feeding your soul|yoga reimagined|exploring colima|summer retreat(?: \d{4})?|blog post (?:one|two|three|four|title)|"
+    r"make it stick|learn to love your|a new chapter|the art of (?:mindful|slow) living|"
+    r"mitt første innlegg|min første blogg|første blogginnlegg|first post)\b",
+    re.IGNORECASE,
+)
 NON_ARTICLE_TITLE = re.compile(r"^(?:kontakt|contact|om oss|about|personvern|privacy|cookies|bli medlem|meld deg|logg inn|log in|sign up|registrer|handlekurv|nettbutikk)\b", re.IGNORECASE)
 # Sample posts that site builders create (WordPress "Hello world!", Wix's lorem-ipsum posts).
 PLACEHOLDER_TITLE = re.compile(
@@ -161,7 +181,13 @@ def is_publishable_news(act: "ActivityRecord", today: date | None = None) -> boo
         return False  # pagination or filter query, not an article permalink
     if segments[-1] in NEWS_INDEX_SEGMENTS or any(seg in NON_ARTICLE_SEGMENTS for seg in segments):
         return False
+    if INDEX_SEGMENT.match(segments[-1]) or SAMPLE_SEGMENT.search(segments[-1]):
+        return False  # a news listing under another name, or a page that calls itself a sample
+    if "lorem ipsum" in f"{act.title} {act.description or ''}".casefold():
+        return False  # filler text: a template or demonstration post
     title = act.title.casefold().strip()
+    if INDEX_TITLE.match(title) or TEMPLATE_POST_TITLE.match(title):
+        return False
     if len(title) < 15 or title in LINK_TEXT_TITLES or NON_ARTICLE_TITLE.search(title):
         return False
     if PLACEHOLDER_TITLE.search(title) or CRIMINAL_MATTER.search(title):

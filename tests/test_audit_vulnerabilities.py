@@ -387,9 +387,12 @@ def test_buyer_first_summary_for_unfiled_accounts():
     }
 
     summary = generate_deterministic_company_summary(profile)
-    assert summary.startswith("Operates with 4 registered employees in RINGERIKE (Brønnøysund Enhetsregisteret); no filed annual accounts were available.")
+    # With no accounts record at all, the summary says none was returned; it never claims
+    # that the company has not filed.
+    assert summary.startswith("Operates with 4 registered employees in RINGERIKE (Brønnøysund Enhetsregisteret); Regnskapsregisteret returned no annual accounts.")
     assert "Based in RINGERIKE, ISABELLA CAFE AS (Org.nr 932415313) is a private limited company (AS) in Bakervarer" in summary
-    assert "Still unknown: annual financial accounts have not been filed with Regnskapsregisteret" in summary
+    assert "Still unknown: no annual accounts were returned by Regnskapsregisteret" in summary
+    assert "not been filed" not in summary and "not filed" not in summary
 
 
 def test_no_homonym_collision_rejection():

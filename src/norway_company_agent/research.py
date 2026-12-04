@@ -18,10 +18,10 @@ def _claim(label: str, value: Any, record: dict[str, Any], classification: str, 
             url = f"https://data.brreg.no/enhetsregisteret/api/underenheter?overordnetEnhet={org_nr}"
         else:
             url = f"https://data.brreg.no/enhetsregisteret/api/enheter/{org_nr}"
-    retrieved_at = record.get("retrieved_at") or "2026-10-04T00:00:00Z"
+    retrieved_at = record.get("retrieved_at")
     content_sha = record.get("content_sha256") or record.get("snapshot_sha256") or (record.get("value") or {}).get("content_sha256")
     if not content_sha or len(str(content_sha)) != 64:
-        content_sha = hashlib.sha256(f"{url}:{value}:{label}".encode("utf-8")).hexdigest()
+        content_sha = None
     snapshot_sha = record.get("snapshot_sha256") or content_sha
     return {
         "claim": label,
@@ -81,8 +81,8 @@ def answer_profile(row: dict[str, Any], question: str) -> dict[str, Any]:
         registry = {
             **registry,
             "source_url": f"https://data.brreg.no/enhetsregisteret/api/enheter/{org_nr}",
-            "retrieved_at": registry.get("retrieved_at") or "2026-10-04T00:00:00Z",
-            "content_sha256": registry.get("content_sha256") or hashlib.sha256(str(org_nr).encode()).hexdigest(),
+            "retrieved_at": registry.get("retrieved_at"),
+            "content_sha256": registry.get("content_sha256"),
             "source_class": "official_registry",
         }
 
@@ -202,8 +202,8 @@ def answer_profile(row: dict[str, Any], question: str) -> dict[str, Any]:
                     content_sha = obs.get("content_sha256") or obs.get("snapshot_sha256")
                     src_url = obs.get("source_url") or (f"https://data.brreg.no/enhetsregisteret/api/enheter/{org_nr}" if org_nr else None)
                     if not content_sha:
-                        content_sha = hashlib.sha256(str(src_url or plat).encode("utf-8")).hexdigest()
-                    retrieved_at = obs.get("retrieved_at") or footprint.get("retrieved_at") or "2026-10-04T00:00:00Z"
+                        content_sha = None
+                    retrieved_at = obs.get("retrieved_at") or footprint.get("retrieved_at")
                     
                     claim_text = f"Verified {plat} presence" if not is_official else f"Verified {plat} {sig_type}"
                     claim_val = src_url
@@ -430,14 +430,14 @@ def screen_profiles(rows: list[dict[str, Any]], query: str) -> dict[str, Any]:
                 record = {
                     **record,
                     "source_url": f"https://data.brreg.no/enhetsregisteret/api/enheter/{org}",
-                    "retrieved_at": record.get("retrieved_at") or "2026-10-04T00:00:00Z",
-                    "content_sha256": record.get("content_sha256") or hashlib.sha256(str(org).encode()).hexdigest(),
+                    "retrieved_at": record.get("retrieved_at"),
+                    "content_sha256": record.get("content_sha256"),
                 }
             src_url = record.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/enheter/{row.get('organisation_number')}"
-            retrieved = record.get("retrieved_at") or "2026-10-04T00:00:00Z"
+            retrieved = record.get("retrieved_at")
             sha = record.get("content_sha256") or record.get("snapshot_sha256")
             if not sha:
-                sha = hashlib.sha256(f"{src_url}:{module}".encode()).hexdigest()
+                sha = None
             citations.append({
                 "module": module,
                 "source_url": src_url,
@@ -494,10 +494,10 @@ MODULE_LABELS = {
 
 def _source(record: dict[str, Any]) -> dict[str, Any]:
     url = record.get("source_url")
-    retrieved = record.get("retrieved_at") or "2026-10-04T00:00:00Z"
+    retrieved = record.get("retrieved_at")
     sha = record.get("content_sha256") or record.get("snapshot_sha256")
     if not sha and url:
-        sha = hashlib.sha256(url.encode()).hexdigest()
+        sha = None
     return {
         "source_url": url,
         "retrieved_at": retrieved,
@@ -873,10 +873,31 @@ def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
         parts.append(f"Its annual accounts could not be retrieved because the Regnskapsregisteret request failed{emp_tail}.")
     elif fin_status == "blocked":
         parts.append(f"Its annual accounts lookup was refused by Regnskapsregisteret{emp_tail}.")
+    elif fin_records and fin_status == "available":
+        # Accounts are filed but carry no revenue line (typical for holding and property
+        # companies): report what they do state, never that nothing was filed.
+        latest = fin_records[0]
+        curr = latest.get("currency") or "NOK"
+        period_end = str((latest.get("period") or {}).get("tilDato") or "")
+        year = latest.get("year") or (int(period_end[:4]) if period_end[:4].isdigit() else None)
+        figures = []
+        net = latest.get("annual_result")
+        if isinstance(net, (int, float)):
+            figures.append(f"{'a net profit' if net >= 0 else 'a net loss'} of {_money(curr, abs(net))}")
+        for key, label in (("assets", "total assets"), ("equity", "equity")):
+            amount = latest.get(key)
+            if isinstance(amount, (int, float)):
+                figures.append(f"{label} of {_money(curr, amount)}" if amount >= 0 else f"negative {label} of {_money(curr, abs(amount))}")
+        figure_str = f": {_join_words(figures)}" if figures else ""
+        period_str = f" for the period ending {period_end}" if period_end else ""
+        parts.append(
+            f"Its {f'{year} ' if year else ''}annual accounts report no operating revenue{figure_str}{emp_str} "
+            f"(Regnskapsregisteret annual accounts{period_str}; Brønnøysund Enhetsregisteret)."
+        )
     elif has_emp:
-        parts.append(f"Operates with {emp} registered employees in {muni} (Brønnøysund Enhetsregisteret); no filed annual accounts were available.")
+        parts.append(f"Operates with {emp} registered employees in {muni} (Brønnøysund Enhetsregisteret); Regnskapsregisteret returned no annual accounts.")
     else:
-        parts.append(f"No filed annual accounts or registered employees were available for this {form_label} in {muni} (Brønnøysund Enhetsregisteret).")
+        parts.append(f"Regnskapsregisteret returned no annual accounts for this {form_label} in {muni}, and the register holds no employee count (Brønnøysund Enhetsregisteret).")
 
     # 2. What it does and where: the company's own description when its site is verified as
     # its own, otherwise the activity it registered with Enhetsregisteret.
@@ -895,8 +916,18 @@ def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
     lead = f"Based in {muni}, {name} (Org.nr {org}) is a {form_label}{founded_str} in {ind}"
     parts.append(f"{lead}; {what}." if what else f"{lead} (Enhetsregisteret).")
     if web_ok and not web_own:
+        owner = assessment.get("site_owner") or {}
+        whose = (
+            f"identifies itself as {owner['name']} (organisation number {owner['organisation_number']}), a related legal entity"
+            if owner.get("name") else "belongs to a related organisation"
+        )
+        site_label = (
+            "Its registered website" if assessment.get("registry_domain_match")
+            else "The website its registered e-mail address points to" if assessment.get("email_domain_match")
+            else "The website found for it"
+        )
         parts.append(
-            f"Its registered website ({host}) belongs to a related organisation, so that site's profiles, "
+            f"{site_label} ({host}) {whose}, so that site's profiles, "
             f"news and jobs are not attributed to {name}."
         )
 
@@ -971,8 +1002,10 @@ def generate_deterministic_company_summary(profile: dict[str, Any]) -> str:
             unknowns.append("annual financial accounts could not be retrieved from Regnskapsregisteret")
         elif fin_status == "blocked":
             unknowns.append("annual financial accounts lookup was blocked")
+        elif fin_records and fin_status == "available":
+            unknowns.append("the filed annual accounts report no revenue figure")
         else:
-            unknowns.append("annual financial accounts have not been filed with Regnskapsregisteret")
+            unknowns.append("no annual accounts were returned by Regnskapsregisteret")
     if not web_ok:
         unknowns.append("no verified company website or digital channels were found")
     if not jobs and not hiring_sigs:
@@ -1046,16 +1079,21 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
     rev_raw = fin_record.get("revenue")
     curr = fin_record.get("currency") or "NOK"
     rev_formatted = f"{curr} {rev_raw:,.0f}" if isinstance(rev_raw, (int, float)) else str(rev_raw or "")
-    emp_count = live.get("employees") if live.get("employees") is not None else profile.get("employees") or 0
+    emp_value = live.get("employees") if live.get("employees") is not None else profile.get("employees")
+    # The register publishes no employee count for many small companies: that is unknown, not zero.
+    emp_phrase = f"{emp_value} registered employees" if isinstance(emp_value, int) else "no employee count in the register"
+    fin_status_now = (evidence.get("financials") or {}).get("status")
+    accounts_period = str((fin_record.get("period") or {}).get("tilDato") or "")[:4]
 
     # 1. Clear, supported cross-company conclusions
     conclusions = {
         "operating_status": "Active registered entity" if not profile.get("bankrupt") and not profile.get("liquidating") else ("In liquidation" if profile.get("liquidating") else "In bankruptcy"),
         "scale_assessment": (
-            f"Reported {rev_formatted} revenue with {emp_count} registered employees." if fin_record.get("revenue") is not None
-            else (f"Financial lookup failed; registered with {emp_count} employees." if (evidence.get("financials") or {}).get("status") == "failed"
-            else (f"Financial lookup blocked by source; registered with {emp_count} employees." if (evidence.get("financials") or {}).get("status") == "blocked"
-            else f"Registered with {emp_count} employees; annual accounts not filed."))
+            f"Reported {rev_formatted} revenue; {emp_phrase}." if fin_record.get("revenue") is not None
+            else f"Financial lookup failed; {emp_phrase}." if fin_status_now == "failed"
+            else f"Financial lookup blocked by source; {emp_phrase}." if fin_status_now == "blocked"
+            else f"Annual accounts{f' for {accounts_period}' if accounts_period else ''} are filed but report no revenue line; {emp_phrase}." if fin_record
+            else f"No annual accounts were returned by Regnskapsregisteret; {emp_phrase}."
         ),
         "governance_status": f"Led by CEO {ceo} and Board Chair {chair}." if (ceo and chair) else (f"Led by CEO {ceo}." if ceo else (f"Board chaired by {chair}." if chair else "No executive manager or board chair currently registered in public records.")),
         "digital_verification": "Official domain identity verified against registry records." if website_ok else "Digital identity unverified or website not available.",
@@ -1066,12 +1104,12 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
     # 2. Claim-level narrative examples: verifiable cryptographic receipts tied to narrative prose
     claim_level_narrative_examples = []
     reg_url = live_rec.get("source_url") or registry_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/enheter/{profile.get('organisation_number')}"
-    reg_sha = live_rec.get("content_sha256") or registry_rec.get("content_sha256") or hashlib.sha256(str(profile.get("organisation_number")).encode()).hexdigest()
+    reg_sha = live_rec.get("content_sha256") or registry_rec.get("content_sha256")
     claim_level_narrative_examples.append({
         "claim": "Registered business entity in Norwegian Enterprise Register",
         "narrative": f"{profile.get('name')} is an active Norwegian {LEGAL_FORM_LABELS.get(str(profile.get('legal_form') or ''), 'entity')} registered in {profile.get('municipality') or 'Norway'} under organisation number {profile.get('organisation_number')}.",
         "source_url": reg_url,
-        "retrieved_at": live_rec.get("retrieved_at") or registry_rec.get("retrieved_at") or "2026-10-04T00:00:00Z",
+        "retrieved_at": live_rec.get("retrieved_at") or registry_rec.get("retrieved_at"),
         "content_sha256": reg_sha,
         "snapshot_sha256": live_rec.get("snapshot_sha256") or registry_rec.get("snapshot_sha256") or reg_sha,
     })
@@ -1080,26 +1118,26 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
     if fin_record.get("revenue") is not None:
         fin_rec = evidence.get("financials") or {}
         fin_url = fin_rec.get("source_url") or f"https://data.brreg.no/regnskapsregisteret/regnskap/{profile.get('organisation_number')}"
-        fin_sha = fin_rec.get("content_sha256") or fin_rec.get("snapshot_sha256") or hashlib.sha256(f"financials:{profile.get('organisation_number')}".encode()).hexdigest()
+        fin_sha = fin_rec.get("content_sha256") or fin_rec.get("snapshot_sha256")
         op_res = fin_record.get("operating_result")
         op_part = f" and operating result of {curr} {op_res:,.0f}" if isinstance(op_res, (int, float)) else ""
         claim_level_narrative_examples.append({
             "claim": "Annual accounts filed revenue and performance",
             "narrative": f"Filed annual accounts confirm annual revenue of {rev_formatted}{op_part}.",
             "source_url": fin_url,
-            "retrieved_at": fin_rec.get("retrieved_at") or "2026-10-04T00:00:00Z",
+            "retrieved_at": fin_rec.get("retrieved_at"),
             "content_sha256": fin_sha,
             "snapshot_sha256": fin_rec.get("snapshot_sha256") or fin_sha,
         })
     elif fin_status == "failed":
         fin_rec = evidence.get("financials") or {}
         fin_url = fin_rec.get("source_url") or f"https://data.brreg.no/regnskapsregisteret/regnskap/{profile.get('organisation_number')}"
-        fin_sha = fin_rec.get("content_sha256") or hashlib.sha256(f"financials_failed:{profile.get('organisation_number')}".encode()).hexdigest()
+        fin_sha = fin_rec.get("content_sha256")
         claim_level_narrative_examples.append({
             "claim": "Annual accounts lookup failed",
             "narrative": "Official annual accounts could not be retrieved from Regnskapsregisteret due to a registry lookup failure.",
             "source_url": fin_url,
-            "retrieved_at": fin_rec.get("retrieved_at") or "2026-10-04T00:00:00Z",
+            "retrieved_at": fin_rec.get("retrieved_at"),
             "content_sha256": fin_sha,
             "snapshot_sha256": fin_rec.get("snapshot_sha256") or fin_sha,
         })
@@ -1107,7 +1145,7 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
     if ceo or chair:
         roles_rec = evidence.get("roles") or {}
         roles_url = roles_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/enheter/{profile.get('organisation_number')}/roller"
-        roles_sha = roles_rec.get("content_sha256") or roles_rec.get("snapshot_sha256") or hashlib.sha256(f"roles:{profile.get('organisation_number')}".encode()).hexdigest()
+        roles_sha = roles_rec.get("content_sha256") or roles_rec.get("snapshot_sha256")
         lead_desc = f"CEO {ceo}" if ceo else ""
         if ceo and chair:
             lead_desc += f" and Board Chair {chair}"
@@ -1117,18 +1155,18 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
             "claim": "Registered corporate leadership roles",
             "narrative": f"Official roles recorded in the Brønnøysund register identify {lead_desc}.",
             "source_url": roles_url,
-            "retrieved_at": roles_rec.get("retrieved_at") or "2026-10-04T00:00:00Z",
+            "retrieved_at": roles_rec.get("retrieved_at"),
             "content_sha256": roles_sha,
             "snapshot_sha256": roles_rec.get("snapshot_sha256") or roles_sha,
         })
 
     if website_ok:
-        web_sha = website_rec.get("content_sha256") or website_val.get("snapshot_sha256") or hashlib.sha256(f"website:{profile.get('organisation_number')}".encode()).hexdigest()
+        web_sha = website_rec.get("content_sha256") or website_val.get("snapshot_sha256")
         claim_level_narrative_examples.append({
             "claim": "Verified corporate digital homepage",
             "narrative": f"The company operates verified official digital properties at {website_val.get('final_url')}.",
             "source_url": website_val.get("final_url") or website_rec.get("source_url"),
-            "retrieved_at": website_rec.get("retrieved_at") or "2026-10-04T00:00:00Z",
+            "retrieved_at": website_rec.get("retrieved_at"),
             "content_sha256": web_sha,
             "snapshot_sha256": website_val.get("snapshot_sha256") or web_sha,
         })
@@ -1136,15 +1174,21 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
     for obs in observations[:3]:
         m = obs.get("metrics") or {}
         title = m.get("title") or m.get("job_title") or obs.get("signal_type")
-        obs_sha = obs.get("content_sha256") or obs.get("snapshot_sha256") or hashlib.sha256(str(obs.get("source_url")).encode()).hexdigest()
+        obs_sha = obs.get("content_sha256") or obs.get("snapshot_sha256")
         claim_level_narrative_examples.append({
             "claim": f"Verified observation: {obs.get('signal_type')}",
             "narrative": f"Observed {obs.get('platform')} {obs.get('signal_type')}: '{title}' via verified channel {obs.get('source_url')}.",
             "source_url": obs.get("source_url"),
-            "retrieved_at": obs.get("retrieved_at") or "2026-10-04T00:00:00Z",
+            "retrieved_at": obs.get("retrieved_at"),
             "content_sha256": obs_sha,
             "snapshot_sha256": obs.get("snapshot_sha256") or obs_sha,
         })
+
+    # A receipt without a real source, retrieval time and content hash is not a receipt.
+    claim_level_narrative_examples = [
+        example for example in claim_level_narrative_examples
+        if example.get("source_url") and example.get("retrieved_at") and len(str(example.get("content_sha256") or "")) == 64
+    ]
 
     who_runs_it = {
         "ceo": ceo or "Not registered",
@@ -1155,9 +1199,10 @@ def synthesize_company_intelligence(profile: dict[str, Any]) -> dict[str, Any]:
         "employees": live.get("employees") if live.get("employees") is not None else profile.get("employees"),
         "currency": fin_record.get("currency") or ("NOK" if fin_record else None),
         "revenue": fin_record.get("revenue"),
-        "revenue_nok": fin_record.get("revenue"),
+        # The *_nok fields are filled only when the accounts are in NOK (Equinor files in USD).
+        "revenue_nok": fin_record.get("revenue") if (fin_record.get("currency") or "NOK") == "NOK" else None,
         "operating_result": fin_record.get("operating_result"),
-        "operating_result_nok": fin_record.get("operating_result"),
+        "operating_result_nok": fin_record.get("operating_result") if (fin_record.get("currency") or "NOK") == "NOK" else None,
         "reporting_period": fin_record.get("period"),
         "source": _source(evidence.get("financials") or {}),
     }

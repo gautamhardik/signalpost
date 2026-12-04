@@ -79,6 +79,14 @@ CAREER_WORDS_ONLY = re.compile(
     r"og|and|&|hos|oss|with|us|at|work|arbeid|i|med|bli|join|our|team|ditt|din|neste|steg|muligheter|opportunities)\s*)+",
     re.IGNORECASE,
 )
+# Careers pages addressed to a group of applicants rather than advertising one role.
+AUDIENCE_PAGE_TITLE = re.compile(
+    r"(?:(?:for\s+)?(?:studenter|student|students|nyutdannede|nyutdannet|graduates?|lærlinger|laerlinger|apprentices|"
+    r"traineer|trainees|sommerjobb(?:er)?|summer jobs?|internships?|praksisplass(?:er)?|åpen søknad|apen soknad|"
+    r"generell søknad|open application|spontaneous application|erfarne|experienced(?: professionals)?|"
+    r"og|and|&|/)\s*)+",
+    re.IGNORECASE,
+)
 JOB_LINK_TEXT = {
     "les mer", "read more", "se stilling", "se stillingen", "søk her", "søk nå", "apply", "apply now",
     "søk", "mer info", "se alle stillinger", "alle stillinger", "se ledige stillinger", "view all jobs",
@@ -131,6 +139,34 @@ JOB_BOARD_DOMAINS = {
 NON_TENANT_SUBDOMAINS = {"", "www", "cdn", "static", "assets", "media", "img", "images", "help", "support", "blog"}
 
 
+# Staff-side pages of an applicant-tracking system and the provider's own advert.
+STAFF_PATH = re.compile(r"(?:^|/)(?:dashboard|admin|log-?in|sign-?in|sso|employee|ansatt)(?:/|$)")
+PROVIDER_ADVERT_TITLE = re.compile(r"^(?:career site|karriereside|careers?|recruitment|rekruttering)\b.{0,20}\b(?:by|fra|av|med)\s+\w+$|^powered by\b", re.IGNORECASE)
+
+
+CAREER_PATH_HINTS = ("karriere", "career", "jobb", "jobs", "stilling", "rekruttering", "vacanc", "work-with-us", "join-us")
+# Job portals shared by every employer: an ad there names its employer only on the portal itself.
+SHARED_PORTAL_DOMAINS = {"finn.no", "nav.no", "linkedin.com", "jobbnorge.no", "indeed.com", "karrierestart.no"}
+ARTICLE_SEGMENTS = {
+    "aktuelt", "nyheter", "nyhet", "news", "artikkel", "artikler", "article", "articles", "blogg", "blog",
+    "presse", "press", "pressemeldinger", "post", "posts", "innlegg", "medlemsnytt", "medlem", "medlemmer",
+}
+
+
+def portal_link_is_own_vacancy(page_url: str, link_url: str) -> bool:
+    """Whether an ad on a shared job portal, linked from this page, can be taken as the site owner's own.
+
+    A company's careers page lists its own vacancies. A news article or member bulletin that links
+    portal ads (a chamber of commerce listing its members' trainee jobs) does not.
+    """
+    if _registered_domain(link_url) not in SHARED_PORTAL_DOMAINS:
+        return True
+    segments = [seg for seg in urlparse(page_url).path.casefold().split("/") if seg]
+    if any(seg in ARTICLE_SEGMENTS for seg in segments):
+        return False
+    return any(hint in seg for seg in segments for hint in CAREER_PATH_HINTS)
+
+
 def job_board_url(url: str) -> str | None:
     """The URL when it opens one employer's job board on an applicant-tracking system, else None.
 
@@ -147,6 +183,8 @@ def job_board_url(url: str) -> str | None:
     path = (parsed.path or "/").casefold()
     if re.search(r"\.(?:js|css|png|jpe?g|svg|gif|webp|ico)$", path):
         return None
+    if STAFF_PATH.search(path) or "poweredby" in (parsed.query or "").casefold():
+        return None  # the provider's staff log-in or its own "powered by" advert, not a job board
     subdomain = ext.subdomain.casefold()
     if domain == "linkedin.com":
         tenant = "/jobs" in path and path.startswith("/company/")
@@ -191,6 +229,10 @@ def is_publishable_job(job: "JobRecord") -> bool:
     if any(phrase in title for phrase in ("see our open positions", "view all jobs", "all open positions", "search jobs", "on linkedin", "user agreement", "terms and conditions", "privacy policy", "cookie policy")):
         return False
     url_path = urlparse(job.source_url).path.casefold()
+    if PROVIDER_ADVERT_TITLE.search(title) or "poweredby" in urlparse(job.source_url).query.casefold():
+        return False  # "Career site by Teamtailor": the recruiting system's advert for itself
+    if _registered_domain(job.source_url) in RECRUITER_DOMAINS and not url_path.strip("/") and urlparse(job.source_url).hostname.split(".")[0] in {"www", _registered_domain(job.source_url).split(".")[0]}:
+        return False  # the recruiting system's own front page
     if any(term in url_path for term in ("/legal/", "/privacy", "/terms", "/cookie", "/policy", "/user-agreement")):
         return False
     if "linkedin.com" in job.source_url and not any(kw in url_path for kw in ("/jobs", "/job/", "/view/")):
@@ -206,6 +248,10 @@ def is_publishable_job(job: "JobRecord") -> bool:
         return False
     if CAREER_WORDS_ONLY.fullmatch(title):
         return False  # "Jobb og karriere", "Karriere hos oss": a careers page, not one role
+    if AUDIENCE_PAGE_TITLE.fullmatch(title):
+        return False  # "Studenter og nyutdannede", "Åpen søknad": a careers information page, not one role
+    if job.extraction_method != "jsonld" and job.found_on_url and not portal_link_is_own_vacancy(job.found_on_url, job.source_url):
+        return False  # a shared-portal ad linked from an article or a non-careers page
     if job.extraction_method in ("jsonld", "ats_link"):
         return True
     segments = [seg for seg in urlparse(job.source_url).path.casefold().split("/") if seg]
@@ -682,6 +728,8 @@ def extract_jobs_from_crawl_material(
             jb_text = clean_job_title(jb.get("text"))
             if not jb_url or not jb_text:
                 continue
+            if not portal_link_is_own_vacancy(p_url, jb_url):
+                continue  # portal ad linked from an article: the employer is not established
             if jb_text.casefold() in GENERIC_CAREER_TITLES or jb_text.casefold() in JOB_LINK_TEXT:
                 continue
             id_assess = verify_job_identity(
@@ -776,9 +824,13 @@ def extract_job_observations(profile: dict[str, Any]) -> list[dict[str, Any]]:
     from .identity import within_site_scope
     web_value = website.get("value") or {}
     scope = (web_value.get("identity_assessment") or {}).get("site_scope")
+    from .identity import _name_compact, site_name_root
+    own_names = {_name_compact(profile.get("name")), site_name_root(web_value.get("final_url") or "")} - {""}
     for job in jobs:
         if not is_publishable_job(job):
             continue
+        if _name_compact(job.job_title) in own_names:
+            continue  # a link labelled with the company's own name, not a role
         found_url = getattr(job, "found_on_url", None) or job.source_url
         if scope and not within_site_scope(job.source_url, web_value.get("final_url"), scope):
             if not within_site_scope(found_url, web_value.get("final_url"), scope):
@@ -816,7 +868,6 @@ def extract_job_observations(profile: dict[str, Any]) -> list[dict[str, Any]]:
     return observations
 
 
-CAREER_PATH_HINTS = ("karriere", "career", "jobb", "jobs", "stilling", "rekruttering", "vacanc", "work-with-us", "join-us")
 
 
 def extract_hiring_signal_observations(profile: dict[str, Any]) -> list[dict[str, Any]]:
@@ -842,7 +893,8 @@ def extract_hiring_signal_observations(profile: dict[str, Any]) -> list[dict[str
         path = urlparse(page_url).path.casefold()
         rank = 0 if any(hint in path for hint in CAREER_PATH_HINTS) else 1 if page_url.rstrip("/") == homepage.rstrip("/") else 2
         for link in page.get("job_board_links") or []:
-            candidates.append((rank, order, page, link))
+            if portal_link_is_own_vacancy(page_url, link.get("url") or ""):
+                candidates.append((rank, order, page, link))
     if not candidates:
         return []
     candidates.sort(key=lambda item: (item[0], item[1]))

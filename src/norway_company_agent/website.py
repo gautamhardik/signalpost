@@ -305,6 +305,9 @@ LINK_CATEGORIES: tuple[tuple[str, tuple[str, ...], int], ...] = (
                  "rekruttering", "bli-med-pa-laget", "jobb-hos-oss", "work-with-us", "join-us"), 2),
     ("news", ("nyheter", "nyhet", "aktuelt", "news", "presse", "press", "pressemeldinger", "artikler",
               "blogg", "blog", "nyhetsrom", "newsroom", "pressroom", "media", "kunngjoringer", "announcements"), 2),
+    # Terms and privacy pages are where Norwegian sites most reliably print their organisation
+    # number, which settles whose site it is.
+    ("legal", ("kjopsvilkar", "salgsbetingelser", "vilkar", "betingelser", "personvern", "privacy", "terms"), 1),
     ("about", ("om-oss", "om_oss", "about", "ledelse", "management", "team", "people"), 2),
     ("contact", ("kontakt", "contact"), 1),
     ("investors", ("investors", "investor", "investorer"), 1),
@@ -557,8 +560,13 @@ def _feed_links(base_url: str, soup: BeautifulSoup) -> list[str]:
 
 def _page_signals(html: str, soup: BeautifulSoup, structured: dict[str, Any], final_url: str) -> dict[str, Any]:
     """Facts read from the full page before it is cut down for storage."""
+    from .identity import organisation_numbers_in_text
+
     published, method = page_publication_date(html, soup, structured)
     return {
+        # Every organisation number the page presents as one, read from its whole text: the
+        # stored excerpts are too short to hold a footer or a contact block reliably.
+        "organisation_numbers": sorted(organisation_numbers_in_text(soup.get_text(" ", strip=True)))[:12],
         "published_date": published,
         "published_date_method": method,
         "headline": _headline(soup),
