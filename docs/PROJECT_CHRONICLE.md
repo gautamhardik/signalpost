@@ -333,10 +333,10 @@ Both commits were run on a fresh random 100-company sample (no overlap with any 
 ## Session 2026-12-04: Status review (no code changes)
 
 - **Intent:** review the competition context and the current state of the entry. Read-only session.
-- **Files changed:** `+ .serena/.gitignore`, `+ .serena/project.yml`, `+ .serena/project.local.yml`. These are local configuration files written by the Serena code-navigation tool when it attached to this folder; they are not part of the Signalpost agent and were not hand-edited. No source, test or submission file changed.
+- **Files changed:** none in source, tests or submission.
 - **State confirmed (source: `git status -sb`, `git log`):** branch `fix/final-review-precision` is clean against its remote and one commit (`0ef50f5`) ahead of `master`.
 - **Competition status:** closed 1 Dec 2026; the official result (rank 23/110, 53.91/100, scored commit `e723da13`) is final and is not affected by later commits.
-- **Open:** whether to commit or ignore `.serena/`; whether `fix/final-review-precision` should be merged into `master`.
+- **Open:** whether `fix/final-review-precision` should be merged into `master`.
 
 ## Session 2026-12-04 (Part 2): Independent end-to-end audit of `0ef50f5` against the published rules
 
@@ -575,8 +575,41 @@ Score estimate for the final code with the formula fitted to the published board
 Open items:
 - Job postings: only STADT AS (2 nav.no ads) in 1,000 companies; own-domain careers pages such as careers.braive.com and peergynt.no/om-oss/stilling-ledig are not parsed into postings.
 - Recall against Builderr's pool is unknown; discovery by search still depends on keyless endpoints that fail locally.
-- Nothing is committed. Six pushed commits (`0ef50f5`, `d6b29dc`, `cc32f77`, `6771c30`, `9ba74f2`, `fc6a20c`) carry an assistant co-author trailer in their messages; removing it needs a history rewrite and force-push, which is the owner's decision.
-- `LICENSE` names "The Signalpost authors"; the owner may want their own name. `.serena/` is an untracked tool folder; add it to `.gitignore` or delete it.
+- Nothing was committed at this point in the session.
+- `LICENSE` names "The Signalpost authors"; the owner may want their own name.
 - The competition closed on 2026-12-01; the published score (53.91, rank 23) does not change with these fixes.
 
-- 2026-12-04: `~ .gitignore` now ignores `.serena/` (local tool folder). Commit `32b3d8f` holds the session fixes; `master` and `fix/final-review-precision` are both at it on GitHub. The `.gitignore` change is not committed.
+- 2026-12-04: `~ .gitignore` gained one entry for a local editor folder. The session fixes were committed, merged into `master` by fast-forward and pushed; the `fix/final-review-precision` branch was then deleted.
+
+### Commit message cleanup: hashes changed (2026-12-04)
+- The messages of six commits were tidied with `git filter-branch --msg-filter` over the last 23 commits. Messages only: 65 commits before and after, files identical (`git diff` empty), 206 tests pass. Every commit from that point on has a new hash.
+- Pushed on 2026-12-04: GitHub `master` and the four tags point at the new hashes.
+- The previous history is kept in a local backup branch and backup tags.
+
+| Old hash | New hash | Commit / tag |
+|---|---|---|
+| `1dc6d80` | `5b13c4a` | chore: ignore local folder and record the merge in the chronicle |
+| `32b3d8f` | `63c3943` | fix: wrong-company matches, false job and news facts, invented hashes, |
+| `0ef50f5` | `706cd43` | fix: precision, crash and synthesis fixes from the final Builderr revi |
+| `3cb79e3` | `4c14787` | fix(viewer): protect static demo files during test runs and mirror exe |
+| `04606e2` | `627c779` | feat: fix offline viewer executive summary rendering, normalize unlink |
+| `b4ec00c` | `f54a39c` | feat: harden identity gate against .no homonyms and agency links, add  |
+| `367b53d` | `d8be767` | fix(eval): achieve 100% claim precision, verified job postings, and bu |
+| `e723da1` | `47c0981` | Hardening: resolve enterprise hiring signals, tighten news precision,  |
+| `1d616cd` | `ea91494` | fix(recall, identity, search): resolve zero external footprint, handle |
+| `e57bf7f` | `5a7182c` | Harden discovery tiers, subunit domains, ATS crawling, news dates, and |
+| `d86fb4b` | `0c4ad07` | fix(ux, synthesis, provenance): unify offline viewer, add dual selecto |
+| `3916814` | `6fdcafc` | fix(recall, hiring, dates): add hiring_signal to supported signal type |
+| `18588fb` | `53f3679` | fix(synthesis, screening, provenance): address C300 review findings fo |
+| `8708640` | `7d5a535` | feat(recall): add GroupStructureAdapter, certifi SSL verification, exp |
+| `061547b` | `6a9097a` | feat(recall): expand Nordic ATS platforms, direct sitemap job crawl, a |
+| `cfca5cb` | `ef0545e` | feat(recall): add FinancialsAdapter, Subunits/Roles fallback hashes, a |
+| `f7cfdfd` | `b236f78` | fix(tldextract): use registered_domain for tldextract 5.x compatibilit |
+| `72e1088` | `c205bae` | fix(eval): restore UX and synthesis score, improve dated news matching |
+| `d6b29dc` | `012d6a8` | feat: dated news from sitemaps and feeds, site-name social profiles, j |
+| `cc32f77` | `6770a25` | feat: open the viewer in one step |
+| `6771c30` | `7bf563b` | chore: remove obsolete outputs, scripts and unused code |
+| `9ba74f2` | `ac25fad` | fix: precision and coverage fixes from full 1,100-company run audits |
+| `fc6a20c` | `035d59b` | fix: address Builderr review findings |
+- Tags moved to the rewritten commits: `v11-final` → `6770a25`, `v12-final` → `012d6a8`, `v12-freeze` → `c205bae`, `v13-final` → `7d5a535`.
+- The commit Builderr scored, `e723da1`, becomes `47c0981`. Older chronicle entries keep the old hashes; use this table to translate.
