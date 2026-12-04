@@ -578,3 +578,5 @@ Open items:
 - Nothing is committed. Six pushed commits (`0ef50f5`, `d6b29dc`, `cc32f77`, `6771c30`, `9ba74f2`, `fc6a20c`) carry an assistant co-author trailer in their messages; removing it needs a history rewrite and force-push, which is the owner's decision.
 - `LICENSE` names "The Signalpost authors"; the owner may want their own name. `.serena/` is an untracked tool folder; add it to `.gitignore` or delete it.
 - The competition closed on 2026-12-01; the published score (53.91, rank 23) does not change with these fixes.
+
+- 2026-12-04: `~ .gitignore` now ignores `.serena/` (local tool folder). Commit `32b3d8f` holds the session fixes; `master` and `fix/final-review-precision` are both at it on GitHub. The `.gitignore` change is not committed.

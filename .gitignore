@@ -78,3 +78,6 @@ Thumbs.db
 # Agent run outputs (profiles, envelopes, saved sources, viewer)
 out/
 scratch/
+
+# Local tool folder
+.serena/
